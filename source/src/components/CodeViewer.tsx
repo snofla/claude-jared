@@ -28,7 +28,21 @@ import {
   within,
   type HighlightedText,
 } from '../lib/selection'
-import { commentAtLane, commentLanes, commentsByEnd, hasOverlap, laneAtOffset, laneMasks, maxColumns, pressesBar } from '../lib/viewer'
+import {
+  commentAtLane,
+  commentLanes,
+  commentsByEnd,
+  hasOverlap,
+  indentsOf,
+  laneAtOffset,
+  laneMasks,
+  maxColumns,
+  opensWrapped,
+  pressesBar,
+  wrapModel,
+  wrapPieces,
+  wrapTexts,
+} from '../lib/viewer'
 import type { Action } from '../state/reducer'
 import type { Draft, LineSelection, ReviewComment, SourceFile } from '../types'
 import { Button, FloatingToolbar, IconButton, IconCheck, IconMessage, IconX, Kbd } from '../ui'
@@ -71,6 +85,12 @@ interface Props {
    * commit as viewed, and scrolls away with them. The code is named by it.
    */
   commit?: { short: string; subject: string; viewed: boolean; onViewed: () => void } | null
+  /** Whether long lines wrap at the width of the middle, as the reviewer chose; a file with a line that is too long to colour opens unwrapped all the same. */
+  wrap?: boolean
+  /** Whether the file wraps although it has a line too long to colour, which the reviewer chose for it alone. */
+  wrapAnyway?: boolean
+  /** A press of W in the code: the wrapping turned over, as the menu's item does. */
+  onWrapKey?: () => void
   dispatch: Dispatch<Action>
 }
 
@@ -123,6 +143,9 @@ export function CodeViewer({
   onToggleViewed,
   layout = null,
   commit = null,
+  wrap = false,
+  wrapAnyway = false,
+  onWrapKey,
   dispatch,
 }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -151,8 +174,66 @@ export function CodeViewer({
   const overBar = useRef(false) // the pointer is on a comment bar, and the hover that was set is that bar's
   const byEnd = useMemo(() => commentsByEnd(comments), [comments])
 
-  // Rows are rendered lazily (content-visibility), so the scroll width can't come from the DOM.
-  const columns = useMemo(() => maxColumns(file.lines), [file.lines])
+  // Long lines wrap when the reviewer wants them to, unless the file has a line that is too long to colour. Rows are rendered lazily (content-visibility),
+  // so neither the scroll width of unwrapped lines nor the height of wrapped ones can come from the DOM: the widest line gives the first, and a model of
+  // the wrapping gives the ruler's places for the second.
+  // The code of each row, in a diff without its sign, when the reviewer wants lines wrapped: whether the file opens wrapped is read from it, as the colouring reads it,
+  // and its indent and the pieces that it may break between are made from it; a file's header, which never wraps, has no pieces.
+  const texts = useMemo(() => (wrap || wrapAnyway ? wrapTexts(file.lines, diff) : null), [wrap, wrapAnyway, diff, file.lines])
+  const wrapped = useMemo(() => texts !== null && (wrapAnyway || opensWrapped(texts, true)), [texts, wrapAnyway])
+  const columns = useMemo(() => (wrapped ? 0 : maxColumns(file.lines)), [file.lines, wrapped])
+  const indents = useMemo(() => (wrapped && texts ? indentsOf(texts) : null), [wrapped, texts])
+  // What the page measures of the wrapped rows, again whenever the middle's size changes: the columns of a row's first visual line; the width of the characters
+  // of a diff's meta and note rows against the code's, which are smaller; and the height of a file's header in lines, which is more than one.
+  const [wrapPage, setWrapPage] = useState({ columns: 0, small: 1, head: 1 })
+  const pieces = useMemo(() => {
+    if (!wrapped || !texts) return null
+    const kind = (i: number) => diff?.rows[i]?.kind
+    return wrapPieces(texts, {
+      head: (i) => kind(i) === 'file' || (layout?.rows[i] !== undefined && layout.rows[i].line === null),
+      scale: (i) => (kind(i) === 'meta' || kind(i) === 'note' ? wrapPage.small : 1),
+    })
+  }, [wrapped, texts, diff, layout, wrapPage.small])
+  const prefix = useMemo(() => (pieces && indents && wrapPage.columns > 0 ? wrapModel(pieces, indents, wrapPage.columns, wrapPage.head) : null), [pieces, indents, wrapPage.columns, wrapPage.head])
+
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    if (!wrapped || !scroller) return
+    const measure = () => {
+      const row = scroller.querySelector('.row:not(.is-file)')
+      const gutter = row?.querySelector('.gutter')
+      const code = row?.querySelector('.code')
+      if (!gutter || !code) return
+      // One column of the code's font, which is the scroller's (a diff's meta rows are smaller), and the width that a row's first visual line has: the middle's
+      // width less the widths of the gutter and the sign and the code's padding. Those are read from the styles and not from the row's box, since a row that
+      // is not near the view is not laid out.
+      const probe = document.createElement('span')
+      probe.style.cssText = 'position: absolute; visibility: hidden; white-space: pre; width: 100ch'
+      scroller.append(probe)
+      const column = probe.getBoundingClientRect().width / 100
+      probe.remove()
+      const style = getComputedStyle(code)
+      const sign = row?.querySelector('.sign')
+      const width =
+        scroller.clientWidth - parseFloat(getComputedStyle(gutter).flexBasis) - (sign ? parseFloat(getComputedStyle(sign).flexBasis) : 0) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const size = parseFloat(getComputedStyle(scroller).fontSize)
+      const meta = scroller.querySelector('.row.is-meta .code, .row.is-note .code')
+      const head = scroller.querySelector('.row.is-file')
+      const line = parseFloat(getComputedStyle(scroller).lineHeight)
+      if (column > 0) {
+        const next = {
+          columns: Math.max(1, Math.floor(width / column)),
+          small: meta ? parseFloat(getComputedStyle(meta).fontSize) / size : 1,
+          head: head && line > 0 ? head.getBoundingClientRect().height / line : 1,
+        }
+        setWrapPage((was) => (was.columns === next.columns && was.small === next.small && was.head === next.head ? was : next))
+      }
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [wrapped, file])
 
   // ---- line selection by dragging the gutter ------------------------------------------------
 
@@ -314,6 +395,12 @@ export function CodeViewer({
           onFileKey(e.key === ']' ? 'next' : e.key === '[' ? 'previous' : 'viewed')
         }
         return
+      case 'w':
+        if (onWrapKey) {
+          e.preventDefault()
+          onWrapKey()
+        }
+        return
       case 'Escape':
         dispatch(draftRef.current ? { type: 'cancelDraft' } : { type: 'select', selection: null })
     }
@@ -395,12 +482,19 @@ export function CodeViewer({
 
   // ---- render ---------------------------------------------------------------------------------
 
-  const innerStyle = { minWidth: `max(100%, calc(var(--gutter-w) + ${columns}ch + 40px))` } as CSSProperties
+  const innerStyle = wrapped ? undefined : ({ minWidth: `max(100%, calc(var(--gutter-w) + ${columns}ch + 40px))` } as CSSProperties)
 
   return (
     <div className="viewer">
       <div className="viewer-main">
-        <div className={dragging ? 'scroller is-dragging' : 'scroller'} ref={scrollerRef}>
+        <div
+          className={dragging ? 'scroller is-dragging' : 'scroller'}
+          ref={scrollerRef}
+          data-wrap={wrapped ? '' : undefined}
+          // The average number of visual lines of a row, from the model: a row that is not laid out yet takes that height, and not one line, so that the scroll's height and the
+          // thumb do not grow as the reviewer scrolls.
+          style={prefix && lineCount > 0 ? ({ '--avg-rows': prefix[lineCount] / lineCount } as CSSProperties) : undefined}
+        >
           {commit && (
             <div className="commit-head">
               <code className="commit-head-hash">{commit.short}</code>
@@ -440,6 +534,7 @@ export function CodeViewer({
                 onGutterPointerMove,
                 onGutterPointerLeave,
                 onAdd,
+                indent: indents ? indents[i] : undefined,
               }
               const owner = row && row.file >= 0 ? diff.files[row.file] : null
               const place = layout?.rows[i]
@@ -526,6 +621,7 @@ export function CodeViewer({
         comments={comments}
         lanes={hasOverlap(lanes) ? lanes : null}
         selection={sel}
+        prefix={prefix}
         onJump={(line) => scrollerRef.current?.querySelector(`[data-line="${line}"]`)?.scrollIntoView({ block: 'center' })}
       />
     </div>

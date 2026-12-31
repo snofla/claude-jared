@@ -2,6 +2,15 @@
 
 What changed in each release of the Jared plugin, newest first.
 
+## 0.20.0 — 2026-12-31
+
+- **Long lines can wrap.** **Wrap long lines**, in the **⋯** menu, or `W` with the focus in the code, wraps the lines that are wider than the code at its width, in a file and in a diff, so that the code does not scroll sideways; the item is checked while it wraps, and a second press unwraps. A long line goes on below its number, indented a little past its own indent, and the marks of the comments beside the scroll bar stay level with their lines.
+  - The choice is kept for every review, as the layout is: by the Jared service, in the plugin's file of settings, and in the browser. **Reset layout** leaves it as it is.
+  - Code with a line of 10,000 characters or more opens unwrapped whatever the choice, and so do the files shown with it, and the menu says why under the item. Wrapping it there wraps that code alone, until you open something else or choose another commit.
+- **On macOS 27 the Jared service keeps its port again.** There, each start of the service took a new port, so the page began without what it held in the browser, such as the reviews under **Continue reviewing**; a new service now takes the port of the last one, and the page keeps them.
+  - There too, `/jared:status` now says when no service is running, where it printed nothing, and Claude, waiting for a review after the service has ended, is told that it is not running, where the wait ended without a word.
+- **The page takes the settings that the Jared service keeps, even when they come back at once.** When they came back before the page had started to listen for them, it went on with what the browser had of the colour scheme and the layout until the next change, and could write that colour scheme over the one kept.
+
 ## 0.19.1 — 2026-11-09
 
 - **A file's name stays whole in its header when the room is short.** When the middle is narrower than about 640 px, the header starts at its left edge, not after the line numbers. The folders of its path give way first, then its badge, which shows at least three letters and an ellipsis, or nothing, and keeps its words as its title; a name longer than its room is cut at its end, last. When the middle is 640 px or wider and the header has room, nothing changes.

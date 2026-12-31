@@ -218,6 +218,15 @@ export const COPY = {
   colourScheme: 'Colour scheme',
   /** The names of its three choices. */
   themeChoice: { system: 'System', light: 'Light', dark: 'Dark' },
+  /** The checked item of the menu of more actions that wraps the lines wider than the code at its width, and the key that does the same. The choice is kept with the colour scheme and the layout. */
+  wrapLines: 'Wrap long lines',
+  keyWrap: 'W',
+  /**
+   * The line under that item when the code shown (a file, the files of a diff or of a set, or a commit) has a line of 10,000 characters or more, and so opens unwrapped
+   * whatever the choice: why, and, once the reviewer has wrapped it, that this is for the code shown alone.
+   */
+  wrapTooLong: 'The code shown has a line of 10,000 characters or more, so it opens unwrapped.',
+  wrapThisFileOnly: 'Wrapped for the code shown only: other files and commits follow your choice.',
   /** The last item of the menu of more actions: the panels' usual widths again, and the window decides whether they are open; the colour scheme stays. */
   resetLayout: 'Reset layout',
   /** The safe button of the question of stopping a review: nothing is stopped and nobody is told. */

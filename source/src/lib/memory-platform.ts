@@ -63,6 +63,7 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
   // The page's own copy of the settings, as `localStorage` holds it in a browser, behind the same service.
   let kept: Theme = 'system'
   let keptLayout: Layout = usualLayout()
+  let keptWrap = false
   const settings = createSettingsService({
     local: {
       loadTheme: () => kept,
@@ -70,6 +71,8 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
       loadLayout: () => structuredClone(keptLayout),
       saveLayout: (layout) => void (keptLayout = structuredClone(layout)),
       clearLayout: () => void (keptLayout = usualLayout()),
+      loadWrap: () => keptWrap,
+      saveWrap: (wrap) => void (keptWrap = wrap),
     },
     remote: options.settings?.remote ?? null,
     boot: options.settings?.boot ?? null,
@@ -184,6 +187,7 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
       subscribe: settings.theme.subscribe,
     },
     layout: settings.layout,
+    wrap: settings.wrap,
     input: {
       read: async (picked) => {
         const { name, text } = picked as MemoryPicked

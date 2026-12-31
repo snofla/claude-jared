@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Button } from './Button.tsx'
 import { IconCheck } from './icons.tsx'
+import { Kbd } from './Kbd.tsx'
 import { menuStep } from './menu-keys.ts'
 import { menuSide } from './menu-side.ts'
 import './menu.css'
@@ -184,6 +185,59 @@ export function MenuRadioItem({ checked, onSelect, children }: MenuRadioItemProp
         {checked && <IconCheck />}
       </span>
       {children}
+    </button>
+  )
+}
+
+export interface MenuCheckItemProps {
+  /** Whether the setting is on: it is drawn with a check and announced as checked. */
+  checked: boolean
+  /** Called when the reviewer chooses it: the caller turns the setting over. */
+  onSelect: () => void
+  /** The key that does the same, in the caller's words: shown at the end of the item and given to a screen reader. */
+  shortcut?: string
+  /** A line under the item's words that says more of its state, in the caller's words, read as its description. */
+  description?: string
+  children: ReactNode
+}
+
+/** A setting that is on or off, in a menu: drawn with a check when it is on and announced as checked or not checked. Choosing it closes the menu and then calls `onSelect`. */
+export function MenuCheckItem({ checked, onSelect, shortcut, description, children }: MenuCheckItemProps) {
+  const { close } = useContext(MenuContext)
+  const labelId = useId()
+  const noteId = useId()
+  // Named by its words alone, so that its description is read once, as a description, and not as part of its name.
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      aria-labelledby={description ? labelId : undefined}
+      aria-keyshortcuts={shortcut}
+      aria-describedby={description ? noteId : undefined}
+      tabIndex={-1}
+      className="jared-menu-item jared-menu-check"
+      onClick={() => {
+        close()
+        onSelect()
+      }}
+    >
+      <span className="jared-menu-mark" aria-hidden="true">
+        {checked && <IconCheck />}
+      </span>
+      <span id={description ? labelId : undefined} className="jared-menu-words">
+        {children}
+      </span>
+      {shortcut && (
+        <Kbd className="jared-menu-keys" aria-hidden="true">
+          {shortcut}
+        </Kbd>
+      )}
+      {description && (
+        <span id={noteId} className="jared-menu-note">
+          {description}
+        </span>
+      )}
     </button>
   )
 }

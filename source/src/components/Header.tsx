@@ -4,7 +4,7 @@ import { LANGUAGE_OPTIONS } from '../lib/language'
 import type { BranchOf } from '../engine/protocol'
 import type { AnyReview, SourceFile } from '../types'
 import { THEMES, type Theme } from '../lib/theme'
-import { Badge, Button, IconBrand, IconDownload, IconFile, IconMessage, IconMore, IconPanel, IconSend, IconUpload, Menu, MenuGroup, MenuItem, MenuRadioItem, MenuSeparator, Select } from '../ui'
+import { Badge, Button, IconBrand, IconDownload, IconFile, IconMessage, IconMore, IconPanel, IconSend, IconUpload, Menu, MenuCheckItem, MenuGroup, MenuItem, MenuRadioItem, MenuSeparator, Select } from '../ui'
 import { Version } from './Version'
 
 /** The width below which the button that stops a review is the first item of the menu of more actions, and not a button of the bar: the bar wraps and has no room for it. */
@@ -47,9 +47,14 @@ interface Props {
   stop?: { inMenu: boolean; onStop: () => void } | null
   /** *Reset layout*, the last item of the menu: the panels' usual widths again, and the window decides whether they are open. Left out, the menu has no such item. */
   onResetLayout?: () => void
+  /**
+   * *Wrap long lines*, an item of the menu that is checked when the code wraps, with the line under it that says why it does not for this file, or that it does for this
+   * file alone. Left out, the menu has no such item, as on the start page.
+   */
+  wrap?: { checked: boolean; note: string | null; onToggle: () => void } | null
 }
 
-export function Header({ file, review, panelOpen, onTogglePanel, files, onHome, onOpen, onLanguage, onSubmit, changes, onReviewWindow, delivery, handedOver, sentAt, theme, onTheme, stop, onResetLayout }: Props) {
+export function Header({ file, review, panelOpen, onTogglePanel, files, onHome, onOpen, onLanguage, onSubmit, changes, onReviewWindow, delivery, handedOver, sentAt, theme, onTheme, stop, onResetLayout, wrap }: Props) {
   const state = statusOf(review, handedOver, sentAt)
   const label = sendLabel(delivery, changes)
   const count = review.comments.length
@@ -147,6 +152,14 @@ export function Header({ file, review, panelOpen, onTogglePanel, files, onHome, 
             </MenuRadioItem>
           ))}
         </MenuGroup>
+        {wrap && (
+          <>
+            <MenuSeparator />
+            <MenuCheckItem checked={wrap.checked} shortcut={COPY.keyWrap} description={wrap.note ?? undefined} onSelect={wrap.onToggle}>
+              {COPY.wrapLines}
+            </MenuCheckItem>
+          </>
+        )}
         {onResetLayout && (
           <>
             <MenuSeparator />

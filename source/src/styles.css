@@ -1227,6 +1227,37 @@ pre {
   font-size: var(--font-size-xs);
 }
 
+/* ---------- long lines wrapped ---------- */
+
+/* When long lines wrap, the scroller is marked `data-wrap`: a line that is wider than the middle continues underneath, under its own number, and the middle does not scroll
+   sideways. Its continuation lines hang by the line's own indent, capped at 6 columns, plus 2 (`HANG_CAP` and `HANG_EXTRA` of src/lib/viewer.ts, whose model of this places
+   the ruler's ticks): the lines of a row after the first are indented by the hang, so that the first starts at the edge of the code and its tabs reach the stops that they
+   would reach unwrapped. A line breaks at its spaces, and where the browser breaks between two characters, such as after a hyphen; inside a word only when the word is
+   longer than a whole line. The number, the add button and the sign stay on the first visual line. A file's header does not wrap: it keeps its own form. */
+.scroller[data-wrap] .inner {
+  width: 100%;
+  min-width: 0;
+}
+
+.scroller[data-wrap] .gutter {
+  align-items: flex-start;
+}
+
+/* A row that is not laid out yet takes the average lines of the file's rows, which the scroller is given, and not one line: rows that wrap are taller, and the
+   scroll's height would grow as the reviewer scrolls. Once laid out, a row keeps its own height. */
+.scroller[data-wrap] .row {
+  contain-intrinsic-size: auto calc(var(--row-h) * var(--avg-rows, 1));
+}
+
+.scroller[data-wrap] .row:not(.is-file) .code {
+  --hang: calc((min(var(--indent, 0), 6) + 2) * 1ch);
+  flex: 1 1 0;
+  min-width: 0;
+  text-indent: var(--hang) hanging;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .row.is-file .code {
   display: flex;
   flex: 1 1 0;

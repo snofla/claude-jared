@@ -241,6 +241,28 @@ export function saveLayout(layout: Layout): void {
   }
 }
 
+/** The key of whether the reviewer wraps long lines: `true` when on, and no key when off. */
+export const WRAP_KEY = 'jared:wrap'
+
+/** Whether the reviewer wraps long lines: off when the key holds anything but `true`, or the storage cannot be read. */
+export function loadWrap(): boolean {
+  try {
+    return localStorage.getItem(WRAP_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Keeps whether long lines are wrapped: the key when on, none when off; silent when the storage is blocked or full, as the layout is. */
+export function saveWrap(wrap: boolean): void {
+  try {
+    if (wrap) localStorage.setItem(WRAP_KEY, 'true')
+    else localStorage.removeItem(WRAP_KEY)
+  } catch {
+    /* storage unavailable: the choice holds until the page is closed */
+  }
+}
+
 /** Forgets the layout that was kept. The colour scheme is its own key and stays. */
 export function clearLayout(): void {
   try {

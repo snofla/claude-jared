@@ -1,7 +1,7 @@
 import { StrictMode, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as ui from './ui'
-import { Alert, Badge, Button, Card, CardBody, CardFoot, CardHead, CodeField, type CodePart, Dialog, DialogFoot, Disclosure, FloatingToolbar, IconButton, IconMessage, IconMore, IconPencil, IconPlus, IconSend, IconTrash, IconUpload, IconX, Kbd, LinkButton, LiveStatus, Menu, MenuGroup, MenuItem, MenuRadioItem, MenuSeparator, Notice, Select, SegmentedControl, Splitter, TextField, type SegmentedOption, VisuallyHidden } from './ui'
+import { Alert, Badge, Button, Card, CardBody, CardFoot, CardHead, CodeField, type CodePart, Dialog, DialogFoot, Disclosure, FloatingToolbar, IconButton, IconMessage, IconMore, IconPencil, IconPlus, IconSend, IconTrash, IconUpload, IconX, Kbd, LinkButton, LiveStatus, Menu, MenuGroup, MenuItem, MenuCheckItem, MenuRadioItem, MenuSeparator, Notice, Select, SegmentedControl, Splitter, TextField, type SegmentedOption, VisuallyHidden } from './ui'
 import './styles.css'
 import './gallery.css'
 import { applySnapshotView } from './gallery-snapshot'
@@ -258,6 +258,7 @@ function ComponentStates() {
   const [modal, setModal] = useState(false)
   const [scheme, setScheme] = useState<'system' | 'light' | 'dark'>('system')
   const [chosen, setChosen] = useState('nothing yet')
+  const [wrapped, setWrapped] = useState(false)
   return (
     <>
       <h3 className="gallery-component">IconButton</h3>
@@ -441,6 +442,17 @@ function ComponentStates() {
               ))}
             </MenuGroup>
             <MenuSeparator />
+            <MenuCheckItem
+              checked={wrapped}
+              shortcut="W"
+              onSelect={() => {
+                setWrapped(!wrapped)
+                setChosen(`wrap long lines, ${wrapped ? 'off' : 'on'}`)
+              }}
+            >
+              Wrap long lines
+            </MenuCheckItem>
+            <MenuSeparator />
             <MenuItem icon={<IconX />} onSelect={() => setChosen('Discard review')}>
               Discard review
             </MenuItem>
@@ -465,6 +477,10 @@ function ComponentStates() {
                 Dark
               </MenuRadioItem>
             </MenuGroup>
+            <MenuSeparator />
+            <MenuCheckItem checked shortcut="W" description="This file has a line of 10,000 characters or more, so it opens unwrapped." onSelect={() => {}}>
+              Wrap long lines
+            </MenuCheckItem>
             <MenuSeparator />
             <MenuItem icon={<IconX />} onSelect={() => {}}>
               Discard review

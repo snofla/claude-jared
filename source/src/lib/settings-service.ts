@@ -3,20 +3,25 @@ import type { SettingsRemote } from './settings-remote.ts'
 import type { Theme } from './theme.ts'
 
 /**
- * What the reviewer keeps about how Jared looks, as the page uses it: the colour scheme and the layout, from one record. The page has its own copy of it (`local`,
+ * What the reviewer keeps about how Jared looks, as the page uses it: the colour scheme, the layout and whether long lines are wrapped, from one record. The page has its own copy of it (`local`,
  * which is `localStorage` in a browser) and, when it knows a place that keeps it for every window (`remote`), asks that place too. The page is never made to wait:
- * it draws what it has, and a record that comes later (a `subscribe`d listener hears of it) or a call that fails changes nothing but what it says. A change goes to
- * the page's copy at once and to the place after, merged into the record that the place holds at that moment, so that a window that changes one part does not
- * overwrite what another window changed in another.
+ * it draws what it has, and a record that comes later (a `subscribe`d listener hears of it, and one that subscribes after it came hears of it at once) or a call
+ * that fails changes nothing but what it says. A change goes to the page's copy at once and to the place after, merged into the record that the place holds at that
+ * moment, so that a window that changes one part does not overwrite what another window changed in another.
  */
 
-/** The page's own copy: the scheme and the layout, each in a place of its own, since `index.html` reads the scheme before the first paint. */
+/**
+ * The page's own copy: the scheme, the layout and the wrapping, each in a place of its own, since `index.html` reads the scheme before the first paint, and a page that
+ * does not know the wrapping rewrites the layout's place without it.
+ */
 export interface LocalSettings {
   loadTheme(): Theme
   saveTheme(theme: Theme): void
   loadLayout(): Layout
   saveLayout(layout: Layout): void
   clearLayout(): void
+  loadWrap(): boolean
+  saveWrap(wrap: boolean): void
 }
 
 export interface SettingsServiceOptions {
@@ -44,6 +49,12 @@ export interface SettingsService {
     clear(): void
     subscribe(listener: (layout: Layout) => void): () => void
   }
+  /** Whether long lines are wrapped: off unless the reviewer chose, and kept as the scheme is. */
+  wrap: {
+    load(): boolean
+    save(wrap: boolean): void
+    subscribe(listener: (wrap: boolean) => void): () => void
+  }
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
@@ -51,13 +62,15 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 export function createSettingsService({ local, remote, boot }: SettingsServiceOptions): SettingsService {
   const themeListeners = new Set<(theme: Theme) => void>()
   const layoutListeners = new Set<(layout: Layout) => void>()
+  const wrapListeners = new Set<(wrap: boolean) => void>()
   const booted = isSettings(boot)
-  let current: Settings = booted ? parseSettings(boot) : { ...usualSettings(), theme: local.loadTheme(), layout: local.loadLayout() }
+  let current: Settings = booted ? parseSettings(boot) : { ...usualSettings(), theme: local.loadTheme(), layout: local.loadLayout(), wrap: local.loadWrap() }
 
-  /** Keeps the record's two parts in the page's own copy, where `index.html` and the next load read them. */
+  /** Keeps the record's parts in the page's own copy, where `index.html` and the next load read them. */
   const keep = (settings: Settings) => {
     local.saveTheme(settings.theme)
     local.saveLayout(settings.layout)
+    local.saveWrap(settings.wrap)
   }
   if (booted) keep(current)
 
@@ -98,18 +111,27 @@ export function createSettingsService({ local, remote, boot }: SettingsServiceOp
         keep(next)
         if (before.theme !== next.theme) themeListeners.forEach((listener) => listener(next.theme))
         if (!same(before.layout, next.layout)) layoutListeners.forEach((listener) => listener(structuredClone(next.layout)))
+        if (before.wrap !== next.wrap) wrapListeners.forEach((listener) => listener(next.wrap))
       })
       .catch(() => {})
   }
 
-  const subscribe = <T>(listeners: Set<(value: T) => void>, listener: (value: T) => void) => {
+  // What `load` last gave of each part. A listener that comes after a part has changed since then hears of it at once, since it was not there when the record came:
+  // a page reads its settings as it first draws and listens only after it has painted, and a quick record can come in between. It holds for one reader of each part,
+  // as the page is: with two that interleave (one loads, the record comes, the other loads, the first subscribes), the first is not told, since the second's load
+  // moved what was given.
+  const given = { theme: current.theme, layout: structuredClone(current.layout), wrap: current.wrap }
+
+  const subscribe = <T>(listeners: Set<(value: T) => void>, listener: (value: T) => void, missed: () => T | null) => {
     listeners.add(listener)
+    const value = missed()
+    if (value !== null) listener(value)
     return () => void listeners.delete(listener)
   }
 
   return {
     theme: {
-      load: () => current.theme,
+      load: () => (given.theme = current.theme),
       save: (theme) => {
         if (theme === current.theme) return
         current = withChange(current, { theme })
@@ -117,10 +139,13 @@ export function createSettingsService({ local, remote, boot }: SettingsServiceOp
         local.saveTheme(current.theme)
         tell((held) => settingsRecord(withChange(base(held), { theme })))
       },
-      subscribe: (listener) => subscribe(themeListeners, listener),
+      subscribe: (listener) => subscribe(themeListeners, listener, () => (current.theme !== given.theme ? current.theme : null)),
     },
     layout: {
-      load: () => structuredClone(current.layout),
+      load: () => {
+        given.layout = structuredClone(current.layout)
+        return structuredClone(current.layout)
+      },
       save: (change) => {
         // Merged into what the page's own copy holds now, which another window of this browser may have changed in the other panel; a copy that holds nothing
         // (or cannot be read) is the usual layout, and then it is what the page has that is merged.
@@ -139,7 +164,18 @@ export function createSettingsService({ local, remote, boot }: SettingsServiceOp
         local.clearLayout()
         tell((held) => settingsRecordWithoutLayout(parseSettings(base(held))))
       },
-      subscribe: (listener) => subscribe(layoutListeners, listener),
+      subscribe: (listener) => subscribe(layoutListeners, listener, () => (same(current.layout, given.layout) ? null : structuredClone(current.layout))),
+    },
+    wrap: {
+      load: () => (given.wrap = current.wrap),
+      save: (wrap) => {
+        if (wrap === current.wrap) return
+        current = withChange(current, { wrap })
+        noted({ wrap })
+        local.saveWrap(current.wrap)
+        tell((held) => settingsRecord(withChange(base(held), { wrap })))
+      },
+      subscribe: (listener) => subscribe(wrapListeners, listener, () => (current.wrap !== given.wrap ? current.wrap : null)),
     },
   }
 }

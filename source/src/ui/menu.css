@@ -74,6 +74,40 @@
   color: var(--accent);
 }
 
+/* A setting that is on or off: its mark, its words and its key on one line, and under the words and the key a line that says more, which wraps within the menu's width
+   rather than widen it. */
+.jared-menu-check {
+  display: grid;
+  grid-template-columns: var(--font-size-lg) minmax(0, 1fr) auto;
+  grid-template-areas:
+    'mark words keys'
+    '. note note';
+  align-content: center;
+  align-items: center;
+  padding-block: var(--space-4);
+}
+
+.jared-menu-check .jared-menu-mark {
+  grid-area: mark;
+}
+
+.jared-menu-words {
+  grid-area: words;
+  min-width: 0;
+}
+
+.jared-menu-keys {
+  grid-area: keys;
+  margin-left: var(--space-12);
+}
+
+.jared-menu-note {
+  grid-area: note;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  white-space: normal;
+}
+
 .jared-menu-label {
   padding: var(--space-6) var(--space-10) var(--space-2);
   color: var(--muted);

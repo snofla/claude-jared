@@ -1,4 +1,4 @@
-import { memo, type PointerEvent } from 'react'
+import { memo, type CSSProperties, type PointerEvent } from 'react'
 import { bodyOf, rowName, signOf, type RowKind } from '../lib/diff'
 import type { LineTokens } from '../lib/highlight'
 import { cx } from '../lib/util'
@@ -25,6 +25,8 @@ interface Props {
   viewedName?: string
   /** The code is too long to colour; a note says so. */
   uncoloured: boolean
+  /** The columns of the indent of the code after the sign, when long lines wrap: its continuation lines hang by it, as the styles cap it. Left out when they do not wrap. */
+  indent?: number
   selected: boolean
   reviewed: boolean
   /** The lanes that have a comment bar on this row, as bits (`laneMasks`); 0 for none. */
@@ -53,6 +55,7 @@ export const DiffLine = memo(function DiffLine({
   onViewed,
   viewedName,
   uncoloured,
+  indent,
   selected,
   reviewed,
   lanes,
@@ -86,7 +89,11 @@ export const DiffLine = memo(function DiffLine({
       <div className="sign" aria-hidden="true">
         {signOf(kind)}
       </div>
-      <div className="code" data-note={uncoloured ? LONG_LINE_NOTE : undefined}>
+      <div
+        className="code"
+        data-note={uncoloured ? LONG_LINE_NOTE : undefined}
+        style={indent === undefined || kind === 'file' ? undefined : ({ '--indent': indent } as CSSProperties)}
+      >
         {kind === 'file' ? (
           <>
             <FileTitle path={title ?? ''} badge={badge} />

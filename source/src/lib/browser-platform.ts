@@ -16,6 +16,7 @@ import {
   loadSetReview,
   loadTheme,
   loadViewed,
+  loadWrap,
   saveLayout,
   saveReview,
   saveSet,
@@ -23,6 +24,7 @@ import {
   saveSource,
   saveTheme,
   saveViewed,
+  saveWrap,
   setLast,
   storageFailed,
   subscribeStorageStatus,
@@ -37,7 +39,7 @@ function browserSettings(): SettingsService {
   const page = typeof window === 'undefined' ? null : window
   const boot = page ? settingsBoot((page as unknown as Record<string, unknown>)[SETTINGS_KEY], page.location.origin) : { url: null, record: null }
   const address = boot.url ?? (page ? receiverSettingsAddress(hostFromSearch(page.location.search)) : null)
-  return createSettingsService({ local: { loadTheme, saveTheme, loadLayout, saveLayout, clearLayout }, remote: address ? settingsRemote(address) : null, boot: boot.record })
+  return createSettingsService({ local: { loadTheme, saveTheme, loadLayout, saveLayout, clearLayout, loadWrap, saveWrap }, remote: address ? settingsRemote(address) : null, boot: boot.record })
 }
 
 /**
@@ -80,6 +82,11 @@ export function createBrowserPlatform(): Platform {
       save: (change) => settingsService().layout.save(change),
       clear: () => settingsService().layout.clear(),
       subscribe: (listener) => settingsService().layout.subscribe(listener),
+    },
+    wrap: {
+      load: () => settingsService().wrap.load(),
+      save: (wrap) => settingsService().wrap.save(wrap),
+      subscribe: (listener) => settingsService().wrap.subscribe(listener),
     },
     input: {
       read: (picked) => readPickedFile(picked as File),

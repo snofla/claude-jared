@@ -343,7 +343,7 @@ settings_check='
     my $whole = sub { my ($v, $least, $most) = @_; $number->($v) && $v == int($v) && $v >= $least && $v <= $most };
     my $one = sub { my ($v, @of) = @_; defined $v && !ref $v && grep { $v eq $_ } @of };
     my $only = sub { my ($h, @names) = @_; my %named = map { $_ => 1 } @names; ref $h eq "HASH" && !grep { !$named{$_} } keys %$h };
-    $only->($d, qw(v theme layout)) or return (undef, "The settings are not an object of v, theme and layout.");
+    $only->($d, qw(v theme layout wrap)) or return (undef, "The settings are not an object of v, theme, layout and wrap.");
     $number->($d->{v}) && $d->{v} == 1 or return (undef, "v is not 1.");
     my %record = (v => 1);
     if (exists $d->{theme}) {
@@ -384,6 +384,10 @@ settings_check='
       }
       $record{layout} = \%layout;
     }
+    if (exists $d->{wrap}) {
+      ref $d->{wrap} eq "JSON::PP::Boolean" or return (undef, "wrap is not true or false.");
+      $record{wrap} = $d->{wrap} ? JSON::PP::true : JSON::PP::false;
+    }
     return (\%record, undef);
   }
   sub settings_read {
@@ -405,7 +409,10 @@ service_alive() {
   perl -MIO::Socket::INET -e '
     my ($port, $token, $pid) = @ARGV;
     alarm 3;
-    my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2) or exit 1;
+    # Given a timeout, the perl of macOS 27 gives a socket that is not connected for a refused connection, and a write to it would end perl by SIGPIPE: such a socket is taken for refused.
+    $SIG{PIPE} = "IGNORE";
+    my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2);
+    $s && $s->connected or exit 1;
     print $s "GET /$token/health HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
     local $/;
     my $r = <$s>;
@@ -515,7 +522,8 @@ service_started() {
     # 127.0.0.1, and the service would take its loopback traffic from it. The service of an earlier version that is still going down answers too.
     if ($fallback && $want) {
       my $busy = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $want, Timeout => 1);
-      if ($busy) {
+      # Given a timeout, the perl of macOS 27 gives a socket that is not connected for a refused connection: such a socket is taken for refused, and so the port for free.
+      if ($busy && $busy->connected) {
         close $busy;
         $want = 0;
       }
@@ -839,9 +847,12 @@ if [ "$status" = 1 ]; then
       use JSON::PP;
       use POSIX qw(strftime);
       my ($port, $token, $pid) = @ARGV;
+      # Given a timeout, the perl of macOS 27 gives a socket that is not connected for a refused connection, and a write to it would end perl by SIGPIPE: such a socket is taken for refused.
+      $SIG{PIPE} = "IGNORE";
       sub ask {
         my $path = shift;
-        my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2) or return undef;
+        my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 2);
+        $s && $s->connected or return undef;
         print $s "GET /$token/$path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
         local $/;
         my $r = <$s>;
@@ -911,7 +922,10 @@ if [ -n "$waitfor" ]; then
       my $answer = eval {
         local $SIG{ALRM} = sub { die "alarm\n" };
         alarm 4;
-        my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 3) or die "no service\n";
+        # Given a timeout, the perl of macOS 27 gives a socket that is not connected for a refused connection, and a write to it would end perl by SIGPIPE: such a socket is taken for refused.
+        local $SIG{PIPE} = "IGNORE";
+        my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 3);
+        $s && $s->connected or die "no service\n";
         print $s "GET /$token/status HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
         local $/;
         scalar <$s>;

@@ -1,4 +1,4 @@
-import { memo, type PointerEvent } from 'react'
+import { memo, type CSSProperties, type PointerEvent } from 'react'
 import type { LineTokens } from '../lib/highlight'
 import { cx } from '../lib/util'
 import { IconPlus } from '../ui'
@@ -12,6 +12,8 @@ interface Props {
   tokens: LineTokens | null
   /** The line is too long to colour; a note says so. */
   uncoloured: boolean
+  /** The columns of the line's indent, when long lines wrap: its continuation lines hang by it, as the styles cap it. Left out when they do not wrap. */
+  indent?: number
   selected: boolean
   reviewed: boolean
   /** The lanes that have a comment bar on this line, as bits (`laneMasks`); 0 for none. */
@@ -33,6 +35,7 @@ export const CodeLine = memo(function CodeLine({
   text,
   tokens,
   uncoloured,
+  indent,
   selected,
   reviewed,
   lanes,
@@ -61,7 +64,7 @@ export const CodeLine = memo(function CodeLine({
         </button>
         <span className="num">{shownAs}</span>
       </div>
-      <div className="code" data-note={uncoloured ? LONG_LINE_NOTE : undefined}>
+      <div className="code" data-note={uncoloured ? LONG_LINE_NOTE : undefined} style={indent === undefined ? undefined : ({ '--indent': indent } as CSSProperties)}>
         <Tokens tokens={tokens} fallback={text} />
       </div>
     </div>

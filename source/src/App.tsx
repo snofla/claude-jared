@@ -35,6 +35,7 @@ import { COMMENTS_WIDTH, FILES_WIDTH } from './lib/settings'
 import type { LayoutChange } from './lib/settings-service'
 import { buildSource, prepareSource } from './lib/source'
 import { nextTheme, type Theme } from './lib/theme'
+import { opensWrapped, wrapTexts } from './lib/viewer'
 import { cancelReview, closeFile, keepBeforeLeaving, keepOpen, keepReview, leftBehind, loadOpensFile, mayDiscard, mustAskBeforeCancel, openFile, openPicked, openPickedMany, openRecent, openText, replaceQuestion, restoreLast, type OpenOutcome } from './state/flows'
 import { expiredNotice } from './state/expired'
 import { emptyState, reducer, writingIds, type AppState } from './state/reducer'
@@ -66,6 +67,10 @@ function readLoad(platform: Platform) {
 
 export default function App() {
   const services = usePlatform()
+  // Whether the reviewer wraps long lines at the width of the middle: the choice, kept with the colour scheme and the layout for every window, and taken when
+  // another window changes it.
+  const [wrap, setWrap] = useState(() => services.wrap.load())
+  useEffect(() => services.wrap.subscribe(setWrap), [services])
   const [load] = useState(() => readLoad(services))
   const [state, dispatch] = useReducer(reducer, { platform: services, restore: !load.opens }, init)
   const { file, review, selection, draft } = state
@@ -89,13 +94,14 @@ export default function App() {
   const [stopOpen, setStopOpen] = useState(false)
   // The button that stops the review is in the header's menu when the bar has no room for it.
   const stopInMenu = useMediaQuery(STOP_IN_MENU_QUERY)
-  // The colour scheme: the choice is kept, and applied to the page as an attribute that the CSS selects on (`index.html` has
-  // already applied the kept one before the first paint).
+  // The colour scheme: applied to the page as an attribute that the CSS selects on (`index.html` has already applied the kept one before the first paint), and kept
+  // when the reviewer chooses it, and only then: a scheme that the place gives is not written back to it, and the page writes nothing at its start.
   const [theme, setTheme] = useState<Theme>(services.theme.load)
-  useEffect(() => {
-    services.theme.apply(theme)
-    services.theme.save(theme)
-  }, [theme, services])
+  useEffect(() => services.theme.apply(theme), [theme, services])
+  const chooseTheme = (next: Theme) => {
+    setTheme(next)
+    services.theme.save(next)
+  }
   // The scheme that the place which keeps the settings for every window gives after the page is drawn, when it is not the one the page has.
   useEffect(() => services.theme.subscribe(setTheme), [services])
   const [linked, setLinked] = useState(false) // opened by a link that carries requests: the review can go to the clipboard
@@ -128,6 +134,20 @@ export default function App() {
 
   // A text whose language is diff, and that has a hunk, is shown as a diff: then its colours come row by row, from the file each row is in.
   const diff = useMemo(() => (file ? diffOf(file.language, file.lines) : null), [file])
+  // Code with a line too long to colour opens unwrapped whatever the choice, all the files shown with it too. The reviewer may wrap it all the same, for what is shown
+  // alone: the choice stays, and opening something else, or choosing another commit, ends it.
+  const tooLongToWrap = useMemo(() => file !== null && !opensWrapped(wrapTexts(file.lines, diff), true), [file, diff])
+  // What is shown, as a key: the file's hash and, in a review of a branch, the chosen commit, since there the hash is the whole set's and stays when the commit changes.
+  const shownNow = file ? `${file.hash}:${state.chosen ?? ''}` : null
+  const [wrapAnywayFor, setWrapAnywayFor] = useState<string | null>(null)
+  if (wrapAnywayFor !== null && shownNow !== wrapAnywayFor) setWrapAnywayFor(null)
+  const wrapAnyway = shownNow !== null && tooLongToWrap && wrapAnywayFor === shownNow
+  const toggleWrap = () => {
+    if (!file) return
+    if (tooLongToWrap) return setWrapAnywayFor(wrapAnyway ? null : shownNow)
+    setWrap(!wrap)
+    services.wrap.save(!wrap)
+  }
   // Several files open together are drawn as one list of rows, a header for each file and then its lines; the comments are then in those rows too. A set of
   // commits is drawn one commit at a time, as one diff: `file` is then the chosen commit's text, and its comments are those whose file is that commit.
   const commit = state.set && state.chosen !== null ? state.set.layout.texts[state.chosen] : null
@@ -584,9 +604,10 @@ export default function App() {
             handedOver={waitingSince !== null}
             sentAt={state.sentAt}
             theme={theme}
-            onTheme={setTheme}
+            onTheme={chooseTheme}
             stop={{ inMenu: stopInMenu, onStop: askToStop }}
             onResetLayout={resetLayout}
+            wrap={file ? { checked: tooLongToWrap ? wrapAnyway : wrap, note: tooLongToWrap ? (wrapAnyway ? COPY.wrapThisFileOnly : COPY.wrapTooLong) : null, onToggle: toggleWrap } : null}
           />
           {banner && <Banner notice={banner} onDismiss={() => setNotice(null)} />}
           <DeliveryStrip
@@ -684,6 +705,9 @@ export default function App() {
               onFileKey={hasList ? onFileKey : undefined}
               viewedFiles={hasList ? viewedFiles : undefined}
               onToggleViewed={hasList ? toggleViewed : undefined}
+              wrap={wrap}
+              wrapAnyway={wrapAnyway}
+              onWrapKey={toggleWrap}
               onHover={setHoveredId}
               onReach={(id) => {
                 const comment = comments.find((c) => c.id === id)
@@ -776,7 +800,7 @@ export default function App() {
               refreshRecent()
             }}
             theme={theme}
-            onTheme={() => setTheme(nextTheme)}
+            onTheme={() => chooseTheme(nextTheme(theme))}
           />
         </>
       )}
