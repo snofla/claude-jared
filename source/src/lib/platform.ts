@@ -1,4 +1,4 @@
-import type { Review, SetReview, SourceFile } from '../types.ts'
+import type { Review, SetReview } from '../types.ts'
 import type { TextEdit } from './indent.ts'
 import type { ReadMany } from './set-pick.ts'
 import type { OpenResult } from './source.ts'
@@ -17,41 +17,24 @@ import type { Theme } from './theme.ts'
 /** A file that the reviewer picked or dropped, as the platform that handed it over knows it. The app passes it back to `input.read` and never looks inside. */
 export type Picked = unknown
 
-/** A file and the review of it, as kept between visits. */
-export interface KeptSession {
-  file: SourceFile
-  review: Review
-}
 
-/** The files of a review of several files and the review, as kept between visits: the files in the order of the review. */
-export interface KeptSet {
-  files: SourceFile[]
-  review: SetReview
-}
-
-/** What is kept between visits: the reviews, the sources of the files, and which file was open last. */
+/** What is kept between visits: the reviews, and which file was open last. The text of a file is not kept: it is given again to go on. */
 export interface ReviewsService {
-  /** The file that was open at the last visit, with its review. */
-  last(): KeptSession | null
-  /** The files that were reviewed, most recent first. */
+  /** The hash of the file or the set that was open last, or `null`. */
+  lastHash(): string | null
+  /** The reviews that are kept, most recent first. */
   recent(): RecentEntry[]
   review(hash: string): Review | null
-  session(hash: string): KeptSession | null
-  saveSource(file: SourceFile): void
   saveReview(review: Review): void
-  /** The set that was open at the last visit, with its review; `null` when the last was a single file or none. */
-  lastSet(): KeptSet | null
-  /** The review of the set with this hash (`setHashOf`), or `null`; for restoring it when the same files are opened again. */
+  /** The review of the set with this hash (`setHashOf`), or `null`; for going on with it when the same files are opened again. */
   setReview(setHash: string): SetReview | null
-  /** The set with this hash, with its review, when all its files are kept. */
-  savedSet(setHash: string): KeptSet | null
-  /** Keep the files of a set and its review; `files` are in the order of `review.files`. */
-  saveSet(files: readonly SourceFile[], review: SetReview): void
+  /** Keep a review of several files, with the record of which files it has. */
+  saveSet(review: SetReview): void
   /** Keep the review of a set again after a change. */
   saveSetReview(review: SetReview): void
   /** Which file is the last one open; `null` when none is. */
   setLast(hash: string | null): void
-  /** Forget a file, or a set (by its hash): its review and its place in the list. The text of a file stays while another review that is kept has it. */
+  /** Forget a review of a file, or of a set (by its hash): the review, its viewed marks and its place in the list. */
   forget(hash: string): void
   /** The ids of the files of a review that the reviewer marked as viewed: their own place in the review, not part of it. */
   viewed(hash: string): string[]
@@ -59,6 +42,8 @@ export interface ReviewsService {
   /** Whether the last attempt to keep something failed (a full or blocked store); `subscribe` tells when that changes. */
   failed(): boolean
   subscribe(listener: () => void): () => void
+  /** Tells when another tab of the page writes the list of reviews or clears the store, either of which can leave out the review that this tab has open. */
+  subscribeList(listener: () => void): () => void
 }
 
 export interface Platform {

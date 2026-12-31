@@ -36,9 +36,8 @@ import type { LayoutChange } from './lib/settings-service'
 import { buildSource, prepareSource } from './lib/source'
 import { nextTheme, type Theme } from './lib/theme'
 import { opensWrapped, wrapTexts } from './lib/viewer'
-import { cancelReview, closeFile, keepBeforeLeaving, keepOpen, keepReview, leftBehind, loadOpensFile, mayDiscard, mustAskBeforeCancel, openFile, openPicked, openPickedMany, openRecent, openText, replaceQuestion, restoreLast, type OpenOutcome } from './state/flows'
-import { expiredNotice } from './state/expired'
-import { emptyState, reducer, writingIds, type AppState } from './state/reducer'
+import { cancelReview, closeFile, keepBeforeLeaving, keepOpen, keepReview, leftBehind, listOpenAgain, loadOpensFile, mayDiscard, mustAskBeforeCancel, openFile, openPicked, openPickedMany, openRecent, openText, replaceQuestion, continueKept, type KeptAsk, type KeptOutcome, type OpenOutcome } from './state/flows'
+import { emptyState, reducer, writingIds } from './state/reducer'
 import type { ReviewComment } from './types'
 
 /** The width at which the comments panel stops being an overlay: the breakpoint of `.side` in styles.css. */
@@ -50,12 +49,6 @@ const NO_LINES: string[] = [] // the same array each time, so that a hook that d
 const STORAGE_WARNING: Notice = {
   kind: 'warn',
   text: "This review can't be saved in your browser (storage is full or blocked). Export it before closing the tab so nothing is lost.",
-}
-
-function init({ platform, restore }: { platform: Platform; restore: boolean }): AppState {
-  // What was open at the last visit, a file or a set of files, comes back through the engine, as it is opened.
-  const last = restore ? restoreLast(platform) : null
-  return last ? reducer(emptyState, last) : emptyState
 }
 
 /** What this page load brings, read once, before anything is drawn: whether it opens a file, what it leaves behind if so, and the file that the boot script is for. */
@@ -72,7 +65,7 @@ export default function App() {
   const [wrap, setWrap] = useState(() => services.wrap.load())
   useEffect(() => services.wrap.subscribe(setWrap), [services])
   const [load] = useState(() => readLoad(services))
-  const [state, dispatch] = useReducer(reducer, { platform: services, restore: !load.opens }, init)
+  const [state, dispatch] = useReducer(reducer, emptyState)
   const { file, review, selection, draft } = state
 
   // The layout that the reviewer kept, for a wide window: the widths of the two panels beside the code, the list's mode and whether the comments panel is open, each
@@ -127,6 +120,11 @@ export default function App() {
   const [recentRead, refreshRecent] = useReducer((n: number) => n + 1, 0) // read the recent list again after forgetting a file
 
   const inputRef = useRef<HTMLInputElement>(null)
+  // The kept review whose files the start page asks for, with what the last choice of them came to; and the dialog that takes them.
+  const [asking, setAsking] = useState<{ ask: KeptAsk; result?: Extract<KeptOutcome, { kind: 'other' | 'missing' }> } | null>(null)
+  // A file that opens, in any way, puts the question away, so that the start page comes back fresh when it is closed.
+  if (file && asking) setAsking(null)
+  const keptRef = useRef<HTMLInputElement>(null)
   const flashTimer = useRef<number>(0)
   const draftRef = useLatest(draft)
   const stateRef = useLatest(state)
@@ -230,13 +228,19 @@ export default function App() {
     return file ? [] : services.reviews.recent()
   }, [file, recentRead, services.reviews])
 
-  // Every change to the review is kept once it is drawn, and a set of files is kept whole the first time, with its texts, and then its review alone. A
+  // Every change to the review is kept once it is drawn, and a set of files is kept whole the first time, with the record of its files, and then its review alone. A
   // request through the page that leaves the file keeps the review it leaves before the next is adopted (`keepBeforeLeaving`), since a change and a leave
   // that a script sends at once are drawn together, with no file left for this effect to keep.
   const keptSet = useRef<string | null>(null)
   useEffect(() => {
     keptSet.current = keepReview(services, { file, review, set: state.set }, keptSet.current)
   }, [review, file, state.set, services])
+  // Another tab that writes the list before this tab's new entry has reached it leaves that entry out; this tab puts it back while the review is kept.
+  useEffect(
+    () =>
+      services.reviews.subscribeList(() => listOpenAgain(services, stateRef.current)),
+    [services, stateRef],
+  )
 
   // The protocol of the engine, for a script on the page: `window.jared.handleMessage(request)`.
   const applyRequest = usePageApi(
@@ -288,19 +292,11 @@ export default function App() {
   )
   const openSetRef = useLatest(openPickedSet)
 
-  // A load that brings a file restored nothing; when the file does not open after all, the last review comes back, as it does on any other load.
-  const restoreSkipped = useRef(load.opens)
-  const restoreAfterFailure = useCallback(() => {
-    if (!restoreSkipped.current) return
-    restoreSkipped.current = false
-    if (stateRef.current.file) return // another file was opened meanwhile: it stays, with what is being written in it
-    const last = restoreLast(services)
-    if (last) dispatch(last)
-  }, [services, stateRef])
+  // Whether the request that the load brings is still to come: what the load left behind is told of once that request's file is open, and never by a later request.
+  const loadPending = useRef(load.opens)
   // Once the load's file is open: a review that it left behind with comments that have not left the page is told of, unless it is that file.
   const tellLeftBehind = useCallback(
     (opened: string | null) => {
-      restoreSkipped.current = false
       if (load.behind && load.behind.hash !== opened) setNotice({ kind: 'warn', text: COPY.keptBehind(load.behind.name, load.behind.comments, load.behind.changedSince) })
     },
     [load],
@@ -312,17 +308,14 @@ export default function App() {
     let cancelled = false
     void fetchSource(givenHost).then((result) => {
       if (cancelled) return
-      if (!result.ok) {
-        restoreAfterFailure()
-        return setNotice({ kind: 'error', text: result.error })
-      }
+      loadPending.current = false
+      if (!result.ok) return setNotice({ kind: 'error', text: result.error })
       const prepared = prepareSource(result.name, result.text)
       if (prepared.ok) setHostHash(prepared.file.hash)
       const outcome = openText(services, stateRef.current, result.name, result.text)
       const words = { type: 'setDelivery', submitLabel: result.submitLabel, submitTarget: result.submitTarget, submitOptions: result.submitOptions } as const
       // The same file again, as on a second round or a reload, is left as it is; but it is the receiver's file, so it brings its words.
       if (outcome.kind === 'same') return dispatch(words)
-      if (outcome.kind === 'refused') restoreAfterFailure()
       applyOutcome(outcome)
       // In the same batch as the file, so that the button never shows the default words first.
       if (outcome.kind === 'opened') {
@@ -333,7 +326,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [givenHost, services, applyOutcome, stateRef, restoreAfterFailure, tellLeftBehind])
+  }, [givenHost, services, applyOutcome, stateRef, tellLeftBehind])
 
   // Requests in the address, `#jared=...`, as a Claude session makes them: done in order, and the
   // fragment is taken out of the address, so that the file in it is not left in the history. A request that would throw away
@@ -355,11 +348,12 @@ export default function App() {
       delete page[BOOT_EXPIRED_KEY]
       const link = fromAddress ?? fromScript
       if (!link) {
-        if (expired) setNotice({ kind: 'warn', text: expiredNotice(stateRef.current.file !== null) }) // a page whose file the helper has taken back: the last session is not its answer
+        if (expired) setNotice({ kind: 'warn', text: COPY.bootExpiredEmpty }) // a page whose file the helper has taken back: it shows the start page
         return
       }
       if (!link.ok) return setNotice({ kind: 'error', text: link.error })
-      const first = restoreSkipped.current // the link that the load brought: what the load left behind is told of once its file is open
+      const first = loadPending.current // the link that the load brought: what the load left behind is told of once its file is open
+      loadPending.current = false
       for (const message of link.messages) {
         let replies = applyRequest(message)
         const declined = replies.find((r) => r.type === 'error' && r.code === 'declined')
@@ -369,11 +363,7 @@ export default function App() {
           replies = applyRequest(message, true)
         }
         const failed = replies.find((r) => r.type === 'error')
-        if (failed) {
-          restoreAfterFailure()
-          return setNotice({ kind: 'error', text: (failed as { message: string }).message })
-        }
-        if (message.type === 'open') restoreSkipped.current = false // its file is open: a later request that fails leaves that file as it is
+        if (failed) return setNotice({ kind: 'error', text: (failed as { message: string }).message })
       }
       setLinked(true)
       if (first) tellLeftBehind(openHash(link.messages[0]))
@@ -381,7 +371,7 @@ export default function App() {
     follow()
     window.addEventListener('hashchange', follow)
     return () => window.removeEventListener('hashchange', follow)
-  }, [applyRequest, stateRef, services, restoreAfterFailure, tellLeftBehind])
+  }, [applyRequest, stateRef, services, tellLeftBehind])
 
   const onPickerChange = (e: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? [])
@@ -481,7 +471,27 @@ export default function App() {
   // otherwise: the file closes at once, with its review kept.
   const askToStop = () => (programWaits(delivery, stateRef.current.sentAt) || mustAskBeforeCancel(stateRef.current) ? setStopOpen(true) : stopCurrent())
 
-  const openKept = (hash: string) => applyOutcome(openRecent(services, hash))
+  // A press on a kept review asks for its files, and a second press puts the question away.
+  const openKept = (hash: string) => {
+    if (asking?.ask.hash === hash) return setAsking(null)
+    const outcome = openRecent(services, hash)
+    if (outcome.kind === 'gone') {
+      setAsking(null)
+      return refreshRecent()
+    }
+    setAsking({ ask: outcome.ask })
+  }
+  const onKeptPicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? [])
+    e.target.value = '' // allow choosing the same files again
+    const current = asking
+    if (!current || picked.length === 0) return
+    void continueKept(services, stateRef.current, current.ask, current.ask.kind === 'file' ? picked[0] : picked).then((outcome) => {
+      if (outcome.kind === 'other' || outcome.kind === 'missing') return setAsking({ ask: current.ask, result: outcome })
+      setAsking(null)
+      applyOutcome(outcome)
+    })
+  }
   const openSample = (name: string, text: string) => applyOutcome(openFile(services, stateRef.current, buildSource(name, text)))
 
   // The comments panel goes to the first line of a comment; a click on a comment bar in the gutter goes to its card, which is under its last line.
@@ -795,7 +805,11 @@ export default function App() {
             onSample={() => openSample(SAMPLE_NAME, SAMPLE_CODE)}
             onSampleDiff={() => openSample(SAMPLE_DIFF_NAME, SAMPLE_DIFF)}
             onOpenRecent={openKept}
+            asking={asking}
+            onChooseKept={() => keptRef.current?.click()}
+            onCloseKept={() => setAsking(null)}
             onForget={(hash) => {
+              if (asking?.ask.hash === hash) setAsking(null)
               services.reviews.forget(hash)
               refreshRecent()
             }}
@@ -812,6 +826,14 @@ export default function App() {
       )}
 
       <input ref={inputRef} type="file" multiple hidden onChange={onPickerChange} />
+      <input
+        ref={keptRef}
+        type="file"
+        hidden
+        multiple={asking?.ask.kind === 'set'}
+        accept={asking?.ask.kind === 'file' ? (asking.ask.accept ?? undefined) : undefined}
+        onChange={onKeptPicked}
+      />
     </div>
   )
 }

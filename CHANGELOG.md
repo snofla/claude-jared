@@ -2,6 +2,12 @@
 
 What changed in each release of the Jared plugin, newest first.
 
+## 0.21.0 — 2026-12-31
+
+- **Jared keeps your comments, not your code.** The browser no longer holds the text of the files that you review, only your comments on them, so a reload shows the start page, with that review first under **Continue reviewing**. Press it and choose its file again, from any folder, or, for a review of several files, all of them again in one choice. A file that is not the version that you reviewed opens nothing, and the start page says so.
+  - For a review of a branch or of a commit, ask Claude to open it again: while its commits are the same, the review comes back. You can choose its change files too.
+  - The texts of files that an earlier version kept in the browser are removed when the page starts. After you update, reload any Jared tab of an earlier version that is still open: there, a press on a review whose text is gone forgets that review, comments included.
+
 ## 0.20.0 — 2026-12-31
 
 - **Long lines can wrap.** **Wrap long lines**, in the **⋯** menu, or `W` with the focus in the code, wraps the lines that are wider than the code at its width, in a file and in a diff, so that the code does not scroll sideways; the item is checked while it wraps, and a second press unwraps. A long line goes on below its number, indented a little past its own indent, and the marks of the comments beside the scroll bar stay level with their lines.

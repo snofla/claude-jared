@@ -1,5 +1,4 @@
 import type { AnyReview, Draft, SourceFile } from '../types'
-import type { KeptSet } from '../lib/platform'
 import { COPY } from '../lib/copy'
 import { setHashOf } from '../lib/hash'
 import type { Platform, Picked } from '../lib/platform'
@@ -38,9 +37,8 @@ export interface OpenSession {
   aside?: Readonly<Record<string, Draft>>
 }
 
-/** Keep the file, so that it can be opened again after a visit, and remember that it is the one that is open. */
+/** Remember that the file is the one that is open, which the start page lists first. Its text is not kept. */
 export function keepOpen(platform: Platform, file: SourceFile): void {
-  platform.reviews.saveSource(file)
   platform.reviews.setLast(file.hash)
 }
 
@@ -48,8 +46,8 @@ export function keepOpen(platform: Platform, file: SourceFile): void {
 export type KeptOpen = Pick<AppState, 'file' | 'review' | 'set'>
 
 /**
- * Keep the review of what is open, as the page does once it has drawn a change: a review of one file as it is, and a set whole the first time, with its
- * files, and then its review alone. `keptSet` is the hash of the set that is kept whole already, and what comes back is the hash of the one that is kept
+ * Keep the review of what is open, as the page does once it has drawn a change: a review of one file as it is, and a set whole the first time, with the
+ * record of its files, and then its review alone. `keptSet` is the hash of the set that is kept whole already, and what comes back is the hash of the one that is kept
  * whole now; with nothing open, nothing is kept and none is.
  */
 export function keepReview(platform: Platform, open: KeptOpen, keptSet: string | null): string | null {
@@ -59,7 +57,7 @@ export function keepReview(platform: Platform, open: KeptOpen, keptSet: string |
   else if (set) {
     if (keptSet === file.hash) platform.reviews.saveSetReview(review)
     else {
-      platform.reviews.saveSet(set.files, review)
+      platform.reviews.saveSet(review)
       platform.reviews.setLast(file.hash)
       return file.hash
     }
@@ -77,6 +75,20 @@ export function keepBeforeLeaving(platform: Platform, left: KeptOpen, next: Sour
   return next?.hash === left.file?.hash ? keptSet : keepReview(platform, left, keptSet)
 }
 
+/**
+ * Put back the entry of the open review when another tab has written the list without it, while the review itself is still kept: a tab may write the list
+ * before an entry that another tab has just written reaches it, so two tabs can each leave out the other's new entry. The entry is made from the review as it
+ * is kept, which another tab with the same review open may have changed since. A review that is no longer kept was forgotten, or forgotten to make room, and
+ * stays out.
+ */
+export function listOpenAgain(platform: Platform, open: KeptOpen): void {
+  const { file, review } = open
+  if (!review || !file || platform.reviews.recent().some((entry) => entry.hash === file.hash)) return
+  const kept = review.version === 1 ? platform.reviews.review(file.hash) : platform.reviews.setReview(file.hash)
+  if (kept?.version === 1) platform.reviews.saveReview(kept)
+  else if (kept) platform.reviews.saveSetReview(kept)
+}
+
 /** Remember that no file is open. */
 export function closeFile(platform: Platform): void {
   platform.reviews.setLast(null)
@@ -88,9 +100,9 @@ export function mustAskBeforeCancel(session: OpenSession): boolean {
 }
 
 /**
- * Whether this page load brings a file to open: the receiver of its address, or a link or a boot script whose first request is an `open`. Such a load restores
- * nothing first: the last review was not on the screen, so it is not in the way of the file. Any other load restores it, since a link's other requests act on what is
- * open, and a link that cannot be read leaves the reviewer where they were. The link in the address goes before the boot script, as the page follows them.
+ * Whether this page load brings a file to open: the receiver of its address, or a link or a boot script whose first request is an `open`. Such a load tells of the
+ * review that the last visit left behind; any other load shows the start page, with that review first. The link in the address goes before the boot script, as the
+ * page follows them.
  */
 export function loadOpensFile(fragment: FragmentRead | null, boot: FragmentRead | null, host: string | null): boolean {
   if (host !== null) return true
@@ -100,7 +112,8 @@ export function loadOpensFile(fragment: FragmentRead | null, boot: FragmentRead 
 
 /** What a load that opens a file leaves behind and has to tell of: the last review, when it has comments that have not left the page; `null` when there is none. */
 export function leftBehind(platform: Platform): { name: string; hash: string; comments: number; changedSince: boolean } | null {
-  const review = platform.reviews.last()?.review ?? platform.reviews.lastSet()?.review ?? null
+  const hash = platform.reviews.lastHash()
+  const review = hash ? (platform.reviews.review(hash) ?? platform.reviews.setReview(hash)) : null
   if (!review || review.comments.length === 0 || !hasUnsubmittedChanges(review)) return null
   return { ...identityOf(review), comments: review.comments.length, changedSince: review.submittedAt !== null }
 }
@@ -137,19 +150,6 @@ export async function openPicked(platform: Platform, session: OpenSession, picke
 export function openText(platform: Platform, session: OpenSession, name: string, text: string): OpenOutcome {
   const prepared = prepareSource(name, text)
   return prepared.ok ? openFile(platform, session, prepared.file) : { kind: 'refused', error: prepared.error }
-}
-
-/** Open the files of a set that was kept, with the review that was kept for them. */
-function openSetAction(platform: Platform, set: KeptSet): Action {
-  return { type: 'openSet', files: set.files.map((file) => ({ name: file.name, text: file.content })), review: set.review, now: platform.environment.now() }
-}
-
-/** What to open at the start, when something was open at the last visit: the file with its review, or the set of files with its review. */
-export function restoreLast(platform: Platform): Action | null {
-  const last = platform.reviews.last()
-  if (last) return { type: 'open', name: last.file.name, text: last.file.content, review: last.review, now: platform.environment.now() }
-  const set = platform.reviews.lastSet()
-  return set ? openSetAction(platform, set) : null
 }
 
 /** What to tell the reviewer of a pick that opens none: the reason, and what was left out. */
@@ -195,17 +195,75 @@ export async function openPickedMany(platform: Platform, session: OpenSession, p
   return { kind: 'opened', file: null, note, action: { type: 'openSet', files: plan.files, review: platform.reviews.setReview(incoming.hash), now: platform.environment.now() } }
 }
 
-/** Go back to a file or a set of files that was kept; when it is not there any more it is forgotten, and that is said. */
-export function openRecent(platform: Platform, hash: string): OpenOutcome | { kind: 'gone' } {
-  const set = platform.reviews.savedSet(hash)
-  if (set) {
-    platform.reviews.setLast(hash)
-    return { kind: 'opened', file: null, action: openSetAction(platform, set) }
+/**
+ * What going on with a kept review needs, since its text is not kept: its file, or each file of a set, given again. `name` and `names` are the names that
+ * the review was opened with, which may be paths; `accept` is the extension of the one file, for the dialog to offer files of it. `commits` says that the
+ * texts are the changes of commits, which the helper names for their hashes and keeps for an hour only: Claude opens them again.
+ */
+export type KeptAsk =
+  | { kind: 'file'; hash: string; name: string; accept: string | null; commits: boolean }
+  | { kind: 'set'; hash: string; names: string[]; commits: boolean }
+
+/** The name of a file without its folders. */
+const baseName = (name: string): string => name.slice(name.lastIndexOf('/') + 1)
+/** The extension of a name, with its dot, or `null` when it has none. */
+function extensionOf(name: string): string | null {
+  const base = baseName(name)
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot) : null
+}
+/** Whether a file is the change of a commit as the helper writes it: a diff named for the first 12 characters of the commit's hash. */
+const isCommit = (file: { name: string; language: string }): boolean => file.language === 'diff' && /^[0-9a-f]{12}\.diff$/.test(baseName(file.name))
+
+/** What to ask for to go on with a kept review of a file or of a set of files; when its review is not there any more it is forgotten, and that is said. */
+export function openRecent(platform: Platform, hash: string): { kind: 'ask'; ask: KeptAsk } | { kind: 'gone' } {
+  const review = platform.reviews.review(hash)
+  if (review) {
+    const { name } = review.file
+    return { kind: 'ask', ask: { kind: 'file', hash, name, accept: extensionOf(name), commits: isCommit(review.file) } }
   }
-  const kept = platform.reviews.session(hash)
-  if (kept) return open(platform, kept.file)
+  const set = platform.reviews.setReview(hash)
+  if (set) return { kind: 'ask', ask: { kind: 'set', hash, names: set.files.map((file) => file.name), commits: set.files.every(isCommit) } }
   platform.reviews.forget(hash)
   return { kind: 'gone' }
+}
+
+/** What came of giving the files of a kept review: it opens, or what was given is another version, or for a set which files are still needed and which are other versions. */
+export type KeptOutcome = OpenOutcome | { kind: 'gone' } | { kind: 'other'; picked: string } | { kind: 'missing'; needed: string[]; other: string[] }
+
+/**
+ * Go on with a kept review with the files that the reviewer gave for it. A file is the one that was reviewed when its text, under the name that the review was
+ * opened with, has the review's hash, whatever its own name is; so a file chosen from its folder goes on with a review that was opened with its path. A set opens
+ * only when each of its files is given, found by its text in the same way; a file that is not found is another version when a file of its name was given, and
+ * still needed when none was. `picked` is what the dialog gave: one file for a file, and all of them for a set.
+ */
+export async function continueKept(platform: Platform, session: OpenSession, ask: KeptAsk, picked: Picked): Promise<KeptOutcome> {
+  if (ask.kind === 'file') {
+    const read = await platform.input.read(picked)
+    if (!read.ok) return { kind: 'refused', error: read.error }
+    const file = buildSource(ask.name, read.file.content)
+    return file.hash === ask.hash ? openFile(platform, session, file) : { kind: 'other', picked: read.file.name }
+  }
+  const review = platform.reviews.setReview(ask.hash)
+  if (!review) {
+    platform.reviews.forget(ask.hash)
+    return { kind: 'gone' }
+  }
+  const read = await platform.input.readMany(picked)
+  const texts = read.files.flatMap((file) => (file.text === null ? [] : [{ name: file.name, text: file.text }]))
+  const needed: string[] = []
+  const other: string[] = []
+  const files = review.files.map((kept) => {
+    const found = texts.find((t) => buildSource(kept.name, t.text).hash === kept.hash)
+    if (!found) (texts.some((t) => baseName(t.name) === baseName(kept.name)) ? other : needed).push(kept.name)
+    return { name: kept.name, text: found?.text ?? '' }
+  })
+  if (needed.length > 0 || other.length > 0) return { kind: 'missing', needed, other }
+  const plan = planOpen(session.review, session.draft, { name: COPY.fileCount(files.length), hash: ask.hash }, session.aside)
+  if (plan.kind === 'ignore') return { kind: 'same' }
+  if (plan.kind === 'ask' && !platform.prompts.confirm(plan.message)) return { kind: 'declined' }
+  platform.reviews.setLast(ask.hash)
+  return { kind: 'opened', file: null, action: { type: 'openSet', files, review, now: platform.environment.now() } }
 }
 
 /** Whether to go on with something that would throw away the comment being written: no question when there is no comment. */

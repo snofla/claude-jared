@@ -1,7 +1,7 @@
-import type { Review, SetReview, SourceFile } from '../types.ts'
+import type { Review, SetReview } from '../types.ts'
 import { setHashOf } from './hash.ts'
-import type { Platform, KeptSession, KeptSet } from './platform.ts'
-import { buildSource, prepareSource } from './source.ts'
+import type { Platform } from './platform.ts'
+import { prepareSource } from './source.ts'
 import { usualLayout, type Layout } from './settings.ts'
 import { createSettingsService } from './settings-service.ts'
 import type { SettingsRemote } from './settings-remote.ts'
@@ -50,13 +50,14 @@ export interface MemoryPlatform extends Platform {
   copied: string[]
   /** The colour scheme as it was last applied. */
   applied: Theme[]
+  /** Writes the list of reviews as another tab would: `change` gives the new list from the old, and the page is told, as by the browser's `storage` event. */
+  otherTab(change: (entries: RecentEntry[]) => RecentEntry[]): void
 }
 
 export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatform {
-  const sources = new Map<string, { name: string; content: string }>()
   const reviews = new Map<string, Review>()
   const viewed = new Map<string, string[]>()
-  /** The sets that are kept, by the hash of the set: the review, whose files name the texts in `sources` by their own hashes. */
+  /** The sets that are kept, by the hash of the set: the review. */
   const sets = new Map<string, SetReview>()
   let index: RecentEntry[] = []
   let last: string | null = null
@@ -81,6 +82,7 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
   let ticks = 0
   let ids = 0
   const listeners = new Set<() => void>()
+  const lists = new Set<() => void>()
   const answers = [...(options.answers ?? [])]
   const start = Date.parse(options.start ?? '2026-01-01T00:00:00.000Z')
 
@@ -96,12 +98,6 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
       setFailed(false)
     }
   }
-  const session = (hash: string): KeptSession | null => {
-    const source = sources.get(hash)
-    const review = reviews.get(hash)
-    return source && review ? { file: buildSource(source.name, source.content, review.file.language), review } : null
-  }
-
   /** The index entry of a set, as the browser keeps it. */
   const setEntry = (setHash: string, review: SetReview): RecentEntry => ({
     hash: setHash,
@@ -118,28 +114,20 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
     sets.set(setHash, review)
     index = [setEntry(setHash, review), ...index.filter((e) => e.hash !== setHash)]
   }
-  const savedSet = (setHash: string): KeptSet | null => {
-    const review = sets.get(setHash)
-    const files = review?.files.map((entry) => {
-      const source = sources.get(entry.hash)
-      return source ? buildSource(source.name, source.content, entry.language) : null
-    })
-    return review && files && files.every((file) => file !== null) ? { files: files as SourceFile[], review } : null
-  }
-  /** Whether a review that is kept still has the file with this hash, alone or in a set. */
-  const referenced = (fileHash: string): boolean => index.some((entry) => (entry.files === undefined ? entry.hash === fileHash : !!sets.get(entry.hash)?.files.some((file) => file.hash === fileHash)))
 
   const platform: MemoryPlatform = {
     asked: [],
     downloads: [],
     copied: [],
     applied: [],
+    otherTab: (change) => {
+      index = change([...index])
+      lists.forEach((notify) => notify())
+    },
     reviews: {
-      last: () => (last ? session(last) : null),
-      recent: () => index.filter((entry) => (entry.files === undefined ? sources.has(entry.hash) : savedSet(entry.hash) !== null)),
+      lastHash: () => last,
+      recent: () => [...index],
       review: (hash) => reviews.get(hash) ?? null,
-      session,
-      saveSource: (file: SourceFile) => keep(() => sources.set(file.hash, { name: file.name, content: file.content })),
       saveReview: (review) =>
         keep(() => {
           const { hash, name, lineCount } = review.file
@@ -149,22 +137,14 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
       setLast: (hash) => {
         last = hash
       },
-      lastSet: () => (last ? savedSet(last) : null),
       setReview: (setHash) => sets.get(setHash) ?? null,
-      savedSet,
-      saveSet: (files, review) =>
-        keep(() => {
-          for (const file of files) sources.set(file.hash, { name: file.name, content: file.content })
-          storeSetReview(review)
-        }),
+      saveSet: (review) => keep(() => storeSetReview(review)),
       saveSetReview: (review) => keep(() => storeSetReview(review)),
       forget: (hash) => {
-        const files = sets.get(hash)?.files ?? [{ hash }]
         sets.delete(hash)
         reviews.delete(hash)
         viewed.delete(hash)
         index = index.filter((entry) => entry.hash !== hash)
-        for (const file of files) if (!referenced(file.hash)) sources.delete(file.hash)
       },
       viewed: (hash) => viewed.get(hash) ?? [],
       setViewed: (hash, ids) => {
@@ -175,6 +155,12 @@ export function memoryPlatform(options: MemoryPlatformOptions = {}): MemoryPlatf
         listeners.add(listener)
         return () => {
           listeners.delete(listener)
+        }
+      },
+      subscribeList: (listener) => {
+        lists.add(listener)
+        return () => {
+          lists.delete(listener)
         }
       },
     },

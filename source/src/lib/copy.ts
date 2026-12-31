@@ -11,6 +11,9 @@
  */
 const listed = (items: readonly string[]): string => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0])
 
+/** The names of a list that can be long, in one line: the first five, and how many more. English-only list, like the plurals of `COPY`. */
+const fewNames = (names: readonly string[]): string => listed(names.length > 5 ? [...names.slice(0, 5), `${names.length - 5} more`] : names)
+
 export const COPY = {
   /** The button, the dialog's title and the header's status when nothing takes the review. */
   exportLabel: 'Export review',
@@ -115,7 +118,40 @@ export const COPY = {
   /** What a kept review of several files shows in the list on the start page, after its number of files: the names of the first, and how many more. English-only plural, like the ones above. */
   recentFiles: (count: number, names: readonly string[]): string => listed(count > names.length ? [...names, `${count - names.length} more`] : names),
   /** The title of the button that forgets a kept review of several files, on the start page. */
-  forgetSet: 'Forget these files and their review',
+  forgetSet: 'Forget this review of several files',
+
+  /**
+   * Below a kept review of one file on the start page, once it is pressed: the page keeps the comments and not the file, as the line above the list says, so
+   * the reviewer chooses it again. `name` is the kept name, which may be a path; a file of that text from any folder goes on with the review.
+   */
+  keptFileNote: (name: string): string => `Choose ${name} to go on with this review.`,
+  /** The button below it, which opens the file dialog; the dialog takes no title, so the button names the file. */
+  keptFileChoose: (name: string): string => `Choose ${name}…`,
+  /** In place of that note when the chosen file is not the text that was reviewed: the review stays as it was, and the button stays. */
+  keptFileOther: (picked: string, name: string): string => `${picked} is not the version of ${name} that you reviewed, so nothing opened. Choose that version to go on.`,
+
+  /** Below a kept review of several files, once it is pressed: the files that it needs, all in one choice; its entry already names the first of them. */
+  keptSetNote: (count: number): string => `Choose the ${count} files again to go on with this review; they may come from any folder.`,
+  /** The button below it, for a dialog that takes several files. */
+  keptSetChoose: (count: number): string => `Choose ${count} files…`,
+  /**
+   * In place of that note after a choice that does not open the review: the files that it lacks, those whose text is not the one reviewed, or
+   * both, in that order, then what to do.
+   */
+  keptSetShort: (missing: readonly string[], other: readonly string[]): string =>
+    [
+      missing.length > 0 ? `Still needed: ${fewNames(missing)}.` : '',
+      other.length > 0 ? `Not the version that you reviewed: ${fewNames(other)}.` : '',
+      'Nothing opened. Choose all the files again to go on.',
+    ].filter(Boolean).join(' '),
+
+  /** Below a kept review of a branch, once it is pressed: the better way, since its changes come from Claude, though its button still takes the change files; the branch's name is not kept. */
+  keptBranchNote: 'To go on, ask Claude to open the branch again: while its commits are the same, this review comes back.',
+  /** Below a kept review of one commit, once it is pressed: the same, for its one change. */
+  keptCommitNote: 'To go on, ask Claude to open the commit again, and this review comes back.',
+
+  /** Under *Continue reviewing* on the start page: why a press on a kept review asks for its files. */
+  keptOnlyComments: 'Jared keeps your comments in this browser, but not your code: to go on with a review, open its files again.',
   /**
    * What the page leaves out of a pick of several files, in one line: each name with the reason, and, after five, how many more. The reasons are
    * six separate messages; `limit` is the size of the largest file, as the page writes sizes. English-only list, like the plurals around it.
@@ -283,9 +319,7 @@ export const COPY = {
     const who = asker ?? 'A program'
     return kept === null ? `${who} asked to close the file. Your review was kept.` : `${who} asked to close ${kept}. Your review was kept.`
   },
-  /** What the page says when it was opened for a review that has expired and shows a review that it restored from its storage: it cannot show the review that was meant, and the one it shows may be another. */
-  bootExpired: 'This review has expired, so what the page shows may be another one. Ask Claude to open the file again.',
-  /** The same when the page shows no review: there is no other review to warn about. */
+  /** What the page says when it was opened for a review that has expired: it shows the start page, where that review, if it was kept, is under *Continue reviewing*. */
   bootExpiredEmpty: 'This review has expired. Ask Claude to open the file again.',
   /** The dialog's one line when nothing takes the review, and when a link asked for the review on the clipboard (with who to tell). */
   lineExport: 'This review stays in this browser until you copy or download it.',

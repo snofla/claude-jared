@@ -927,8 +927,30 @@ pre {
 
 .recent li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   padding-right: var(--space-6);
+}
+
+.recent-kept {
+  margin: 0 0 var(--space-8);
+  font-size: var(--font-size-sm);
+}
+
+/* Below a kept review once it is pressed: what it needs to go on, lined up with its name, and the button that takes its files. */
+.recent-note {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+  padding: 0 var(--space-14) var(--space-10) calc(var(--space-14) + 16px + var(--space-10)); /* raw: 16px is the width of the entry's icon, so that the note starts where the name does */
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+}
+
+.recent-note p {
+  margin: 0;
 }
 
 .recent li + li {

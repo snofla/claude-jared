@@ -478,7 +478,7 @@ function ComponentStates() {
               </MenuRadioItem>
             </MenuGroup>
             <MenuSeparator />
-            <MenuCheckItem checked shortcut="W" description="This file has a line of 10,000 characters or more, so it opens unwrapped." onSelect={() => {}}>
+            <MenuCheckItem checked={false} shortcut="W" description="This file has a line of 10,000 characters or more, so it opens unwrapped." onSelect={() => {}}>
               Wrap long lines
             </MenuCheckItem>
             <MenuSeparator />

@@ -7,12 +7,9 @@ import {
   clearLayout,
   forget,
   listRecent,
-  loadLast,
+  loadLastHash,
   loadLayout,
-  loadLastSet,
   loadReview,
-  loadSession,
-  loadSet,
   loadSetReview,
   loadTheme,
   loadViewed,
@@ -21,12 +18,13 @@ import {
   saveReview,
   saveSet,
   saveSetReview,
-  saveSource,
   saveTheme,
   saveViewed,
   saveWrap,
+  removeTexts,
   setLast,
   storageFailed,
+  sweepOrphans,
   subscribeStorageStatus,
 } from './storage.ts'
 import { nowIso, uid } from './util.ts'
@@ -47,22 +45,28 @@ function browserSettings(): SettingsService {
  * it is the only code that touches `localStorage`, a `File`, a `Blob`, the clipboard or `window.confirm`
  * (a test checks that), so that anything that is not a browser tab is another platform. The page has one, `browserPlatform`; its settings are made on
  * first use, so that a module that only imports it reads no `window`, and a test makes a platform of its own with `createBrowserPlatform`.
+ * Making it removes the texts of files that an earlier version of the page kept, and then what no list names; each change to those texts that another
+ * tab makes removes them again, and a write of the list of reviews by another tab, or a store cleared, is told to the page (`reviews.subscribeList`).
  */
 export function createBrowserPlatform(): Platform {
+  removeTexts()
+  sweepOrphans(Date.now())
+  const lists = new Set<() => void>()
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
+    window.addEventListener('storage', (event) => {
+      if (event.key === null || event.key === 'jared:index' || event.key.startsWith('jared:src:')) removeTexts()
+      if (event.key === null || event.key === 'jared:list') lists.forEach((notify) => notify())
+    })
   let settings: SettingsService | null = null
   const settingsService = (): SettingsService => (settings ??= browserSettings())
   return {
     reviews: {
-      last: loadLast,
+      lastHash: loadLastHash,
       recent: listRecent,
       review: loadReview,
-      session: loadSession,
-      saveSource: (file) => void saveSource(file),
       saveReview: (review) => void saveReview(review),
-      lastSet: loadLastSet,
       setReview: loadSetReview,
-      savedSet: loadSet,
-      saveSet: (files, review) => void saveSet(files, review),
+      saveSet: (review) => void saveSet(review),
       saveSetReview: (review) => void saveSetReview(review),
       setLast,
       forget,
@@ -70,6 +74,12 @@ export function createBrowserPlatform(): Platform {
       setViewed: saveViewed,
       failed: storageFailed,
       subscribe: subscribeStorageStatus,
+      subscribeList: (listener) => {
+        lists.add(listener)
+        return () => {
+          lists.delete(listener)
+        }
+      },
     },
     theme: {
       load: () => settingsService().theme.load(),

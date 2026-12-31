@@ -1,20 +1,21 @@
-import type { Review, SetReview, SourceFile } from '../types'
+import type { Review, SetReview } from '../types'
 import { setHashOf } from './hash'
 import { parseSetReview } from './review'
-import { buildSource } from './source'
 import { layoutRecord, parseLayoutRecord, usualLayout, type Layout } from './settings'
 import { parseTheme, THEME_KEY, type Theme } from './theme'
 
 /**
- * Persistence is plain localStorage, keyed by a hash of the file name + content:
+ * Persistence is plain localStorage, keyed by a hash of the file name + content. The page keeps the reviews, never the text of a file:
  *
- *   jared:index          [{ hash, name, ... }]   most recently used first
- *   jared:last           hash of the file to reopen on load
- *   jared:src:<hash>     { name, content }       written once when a file is opened
+ *   jared:list           [{ hash, name, ... }]   the reviews that are kept, most recently used first
+ *   jared:index          [{ hash, name, ... }]   the same list as earlier versions keep it, each entry with the texts of its files under
+ *                        jared:src:<hash> ({ name, content }). An earlier version lists an entry only while its texts are kept, and makes room
+ *                        by forgetting the entries at the end of this list. So this page writes no entry here, and moves each entry that an
+ *                        earlier version wrote into its own list before it removes the texts: at its load, and when another tab writes one
+ *   jared:last           hash of the file or the set that was open last, which the start page lists first
  *   jared:review:<hash>  Review                  small; rewritten on every change
- *   jared:set:<hash>     { files: [{ id, name, hash }] }   a review of several files: the hash is the set's (`setHashOf`), the
- *                        review is `jared:review:<hash>` as a version-2 review, and the text of each file is the `jared:src` of its own
- *                        hash, shared with any other review that has the same file
+ *   jared:set:<hash>     { files: [{ id, name, hash }] }   a review of several files: the hash is the set's (`setHashOf`), and the
+ *                        review is `jared:review:<hash>` as a version-2 review
  *   jared:theme          'system' | 'light' | 'dark'   the colour scheme the reviewer chose
  *   jared:layout         { v, files, comments }   the widths of the list of files and of the comments panel, and the list's mode and whether the
  *                        panel is open, when the reviewer chose them: the page's own copy of what the service keeps for every window (`settings.ts`)
@@ -22,9 +23,11 @@ import { parseTheme, THEME_KEY, type Theme } from './theme'
  * Splitting source from review keeps the frequent writes tiny.
  */
 
+const LIST = 'jared:list'
 const INDEX = 'jared:index'
 const LAST = 'jared:last'
-const srcKey = (hash: string) => `jared:src:${hash}`
+const SRC = 'jared:src:'
+const srcKey = (hash: string) => `${SRC}${hash}`
 const reviewKey = (hash: string) => `jared:review:${hash}`
 const viewedKey = (hash: string) => `jared:viewed:${hash}`
 const setKey = (hash: string) => `jared:set:${hash}`
@@ -47,15 +50,15 @@ interface SetRecord {
 }
 
 /** Whether the last attempt to persist failed (quota or blocked storage), observable from React. */
-let sourceFailed = false
+let recordFailed = false
 let reviewFailed = false
 const listeners = new Set<() => void>()
 
-function report(kind: 'source' | 'review', ok: boolean): boolean {
-  const before = sourceFailed || reviewFailed
-  if (kind === 'source') sourceFailed = !ok
+function report(kind: 'record' | 'review', ok: boolean): boolean {
+  const before = recordFailed || reviewFailed
+  if (kind === 'record') recordFailed = !ok
   else reviewFailed = !ok
-  if (before !== (sourceFailed || reviewFailed)) listeners.forEach((notify) => notify())
+  if (before !== (recordFailed || reviewFailed)) listeners.forEach((notify) => notify())
   return ok
 }
 
@@ -66,7 +69,7 @@ export function subscribeStorageStatus(listener: () => void): () => void {
   }
 }
 
-export const storageFailed = (): boolean => sourceFailed || reviewFailed
+export const storageFailed = (): boolean => recordFailed || reviewFailed
 
 function read<T>(key: string): T | null {
   try {
@@ -77,9 +80,113 @@ function read<T>(key: string): T | null {
   }
 }
 
-function readIndex(): RecentEntry[] {
-  const index = read<RecentEntry[]>(INDEX)
-  return Array.isArray(index) ? index : []
+function readEntries(key: string): RecentEntry[] {
+  const entries = read<RecentEntry[]>(key)
+  return Array.isArray(entries) ? entries.filter((entry) => !!entry && typeof entry.hash === 'string') : []
+}
+
+/**
+ * The two lists as one, the page's own first: an entry that only the list of an earlier version has goes where its time puts it, and an entry
+ * that both have is the one that changed last, in the place of the page's own.
+ */
+function merged(list: readonly RecentEntry[], index: readonly RecentEntry[]): RecentEntry[] {
+  const out = [...list]
+  for (const entry of index) {
+    const at = out.findIndex((e) => e.hash === entry.hash)
+    if (at !== -1) {
+      if (entry.updatedAt > out[at].updatedAt) out[at] = entry
+      continue
+    }
+    const later = out.findIndex((e) => e.updatedAt < entry.updatedAt)
+    out.splice(later === -1 ? out.length : later, 0, entry)
+  }
+  return out
+}
+
+/** The hashes of the texts that the entries of an earlier version's list need, for that version to list them. */
+function textsOfIndex(): Set<string> {
+  const hashes = new Set<string>()
+  for (const entry of readEntries(INDEX)) {
+    if (entry.files === undefined) hashes.add(entry.hash)
+    else for (const file of readSet(entry.hash)?.files ?? []) hashes.add(file.hash)
+  }
+  return hashes
+}
+
+/** The keys of the texts that are kept, which only an earlier version writes. */
+function textKeys(): string[] {
+  return keysOf(SRC)
+}
+
+/** The keys of the store that begin with `prefix`. */
+function keysOf(prefix: string): string[] {
+  const keys: string[] = []
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) keys.push(key)
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  return keys
+}
+
+/**
+ * Remove the texts of files that an earlier version kept, moving the entries of its list into the page's own before their texts go, so that no entry
+ * is ever in that list without its texts. The texts that no entry needs go first, which makes room for the move, and then those of the entries moved;
+ * an entry that cannot be moved keeps its texts. Whether a text was removed.
+ */
+export function removeTexts(): boolean {
+  const removed = removeUnneeded()
+  moveIndex()
+  return removeUnneeded() || removed
+}
+
+/** Remove each text that no entry of an earlier version's list needs. Whether one was removed. */
+function removeUnneeded(): boolean {
+  const needed = textsOfIndex()
+  let removed = false
+  for (const key of textKeys())
+    if (!needed.has(key.slice(SRC.length))) {
+      remove(key)
+      removed = true
+    }
+  return removed
+}
+
+/**
+ * Move the entries of an earlier version's list into the page's own: the whole list at once when there is room for it, and otherwise one entry at a
+ * time, each taken out of that list before it is put into the page's own, so that a step needs about as much room as it frees. An entry that still
+ * does not fit goes back, and it and those after it stay in the earlier list.
+ */
+function moveIndex(): void {
+  const index = readEntries(INDEX)
+  if (index.length === 0) return
+  try {
+    localStorage.setItem(LIST, JSON.stringify(merged(readEntries(LIST), index)))
+    localStorage.removeItem(INDEX)
+    return
+  } catch {
+    // no room for the whole list: one entry at a time
+  }
+  for (const entry of index) {
+    let before: string | null = null
+    try {
+      before = localStorage.getItem(INDEX)
+      const rest = readEntries(INDEX).filter((e) => e.hash !== entry.hash)
+      if (rest.length > 0) localStorage.setItem(INDEX, JSON.stringify(rest))
+      else localStorage.removeItem(INDEX)
+      localStorage.setItem(LIST, JSON.stringify(merged(readEntries(LIST), [entry])))
+    } catch {
+      try {
+        if (before !== null) localStorage.setItem(INDEX, before)
+      } catch {
+        /* storage unavailable */
+      }
+      return
+    }
+  }
 }
 
 function remove(key: string): void {
@@ -90,17 +197,25 @@ function remove(key: string): void {
   }
 }
 
-/** Write; if the quota is hit, evict the least recently used other files and retry. */
-function write(key: string, value: unknown, keepHash: string): boolean {
-  const json = JSON.stringify(value)
-  // A file is tried once: when forgetting it cannot take it out of the list (the store takes no write at all), it would come up again for ever.
+/**
+ * Write; if the quota is hit, remove the texts that an earlier version kept, then forget the least recently used other reviews, and retry. `value`
+ * gives what to write and is called again for each try, since making room changes the lists that it reads.
+ */
+function write(key: string, value: () => unknown, keepHash: string): boolean {
+  // A review is tried once: when forgetting it cannot take it out of the list (the store takes no write at all), it would come up again for ever.
   const tried = new Set<string>()
+  let texts = true
   for (;;) {
+    const json = JSON.stringify(value())
     try {
       localStorage.setItem(key, json)
       return true
     } catch {
-      const victim = readIndex()
+      if (texts) {
+        texts = false
+        if (removeTexts()) continue
+      }
+      const victim = listRecent()
         .reverse()
         .find((entry) => entry.hash !== keepHash && !tried.has(entry.hash))
       if (!victim) return false
@@ -108,10 +223,6 @@ function write(key: string, value: unknown, keepHash: string): boolean {
       forget(victim.hash)
     }
   }
-}
-
-export function saveSource(file: SourceFile): boolean {
-  return report('source', write(srcKey(file.hash), { name: file.name, content: file.content }, file.hash))
 }
 
 export function saveReview(review: Review): boolean {
@@ -124,8 +235,7 @@ export function saveReview(review: Review): boolean {
     updatedAt: review.updatedAt,
     submittedAt: review.submittedAt,
   }
-  const index = [entry, ...readIndex().filter((e) => e.hash !== hash)]
-  return report('review', write(reviewKey(hash), review, hash) && write(INDEX, index, hash))
+  return report('review', write(reviewKey(hash), () => review, hash) && write(LIST, () => [entry, ...readEntries(LIST).filter((e) => e.hash !== hash)], hash))
 }
 
 function setEntry(setHash: string, review: SetReview): RecentEntry {
@@ -141,48 +251,26 @@ function setEntry(setHash: string, review: SetReview): RecentEntry {
   }
 }
 
-/**
- * Keep the files of a review of several files and the review: the text of each file under its own hash, the record of which files the set has
- * and their ids, and the review. `files` are in the order of `review.files`. A file whose text is already kept is written again, as `saveSource` does.
- */
-export function saveSet(files: readonly SourceFile[], review: SetReview): boolean {
-  const setHash = setHashOf(files)
-  pinned = new Set(files.map((file) => file.hash))
-  try {
-    const sources = files.every((file) => write(srcKey(file.hash), { name: file.name, content: file.content }, setHash))
-    const record: SetRecord = { files: review.files.map(({ id, name, hash }) => ({ id, name, hash })) }
-    report('source', sources && write(setKey(setHash), record, setHash))
-    return saveSetReview(review)
-  } finally {
-    pinned = new Set()
-  }
+/** Keep a review of several files: the record of which files the set has and their ids, and the review. */
+export function saveSet(review: SetReview): boolean {
+  const setHash = setHashOf(review.files)
+  const record: SetRecord = { files: review.files.map(({ id, name, hash }) => ({ id, name, hash })) }
+  // The review and its entry go first, since the sweep of another tab removes a record that has no review.
+  const saved = saveSetReview(review)
+  report('record', write(setKey(setHash), () => record, setHash))
+  return saved
 }
 
-/** Keep the review of a set again after a change; the files and the record are kept already. */
+/** Keep the review of a set again after a change; the record is kept already. */
 export function saveSetReview(review: SetReview): boolean {
   const setHash = setHashOf(review.files)
-  const index = [setEntry(setHash, review), ...readIndex().filter((e) => e.hash !== setHash)]
-  return report('review', write(reviewKey(setHash), review, setHash) && write(INDEX, index, setHash))
+  const entry = setEntry(setHash, review)
+  return report('review', write(reviewKey(setHash), () => review, setHash) && write(LIST, () => [entry, ...readEntries(LIST).filter((e) => e.hash !== setHash)], setHash))
 }
 
 /** The review of the set with this hash, if it is kept and is a review of version 2. */
 export function loadSetReview(setHash: string): SetReview | null {
   return parseSetReview(read<unknown>(reviewKey(setHash)))
-}
-
-/** The files of the set with this hash, in the order of its review, and the review; none unless all of them are kept. */
-export function loadSet(setHash: string): { files: SourceFile[]; review: SetReview } | null {
-  const record = readSet(setHash)
-  const review = loadSetReview(setHash)
-  if (!record || !review || record.files.length !== review.files.length) return null
-  const files: SourceFile[] = []
-  for (const [i, entry] of review.files.entries()) {
-    const kept = record.files[i]
-    const src = read<{ name: string; content: string }>(srcKey(entry.hash))
-    if (kept.id !== entry.id || kept.hash !== entry.hash || !src || typeof src.content !== 'string') return null
-    files.push(buildSource(src.name, src.content, entry.language))
-  }
-  return { files, review }
 }
 
 function isReview(value: unknown): value is Review {
@@ -193,13 +281,6 @@ function isReview(value: unknown): value is Review {
 export function loadReview(hash: string): Review | null {
   const review = read<Review>(reviewKey(hash))
   return isReview(review) ? review : null
-}
-
-export function loadSession(hash: string): { file: SourceFile; review: Review } | null {
-  const src = read<{ name: string; content: string }>(srcKey(hash))
-  const review = loadReview(hash)
-  if (!src || !review || typeof src.content !== 'string') return null
-  return { file: buildSource(src.name, src.content, review.file.language), review }
 }
 
 /** The colour scheme the reviewer chose, or `system` when none is stored or the storage cannot be read. */
@@ -282,20 +363,10 @@ export function setLast(hash: string | null): void {
     }
 }
 
-export function loadLast(): { file: SourceFile; review: Review } | null {
+/** The hash of the file or the set that was open last, or `null` when none was or the storage cannot be read. */
+export function loadLastHash(): string | null {
   try {
-    const hash = localStorage.getItem(LAST)
-    return hash ? loadSession(hash) : null
-  } catch {
-    return null
-  }
-}
-
-/** The set that was open at the last visit, with its review: `null` when the last was a single file or none. */
-export function loadLastSet(): { files: SourceFile[]; review: SetReview } | null {
-  try {
-    const hash = localStorage.getItem(LAST)
-    return hash ? loadSet(hash) : null
+    return localStorage.getItem(LAST)
   } catch {
     return null
   }
@@ -316,15 +387,10 @@ export function saveViewed(hash: string, ids: readonly string[]): void {
   }
 }
 
-/** Whether the text of every file of the set is kept, as it is for one file. */
-const setKept = (hash: string): boolean => !!readSet(hash)?.files.every((file) => localStorage.getItem(srcKey(file.hash)) !== null)
-
+/** The reviews that are kept, most recently used first: the page's own list, with what an earlier version has listed since. */
 export function listRecent(): RecentEntry[] {
-  return readIndex().filter((entry) => (entry.files === undefined ? localStorage.getItem(srcKey(entry.hash)) !== null : setKept(entry.hash)))
+  return merged(readEntries(LIST), readEntries(INDEX))
 }
-
-/** The files that a save in progress needs: their texts stay even when the entry that named them is forgotten to make room. */
-let pinned: ReadonlySet<string> = new Set()
 
 /** The record of a set, if it is one: a list of entries. What is in an entry is compared with the review's before it is used, so it is not checked here. */
 function readSet(hash: string): SetRecord | null {
@@ -332,29 +398,53 @@ function readSet(hash: string): SetRecord | null {
   return !!record && Array.isArray(record.files) && record.files.every((file) => !!file) ? record : null
 }
 
-/** Whether something that is kept, or is being saved, still needs the text of the file with this hash. */
-function referenced(fileHash: string): boolean {
-  if (pinned.has(fileHash)) return true
-  return readIndex().some((entry) => (entry.files === undefined ? entry.hash === fileHash : !!readSet(entry.hash)?.files.some((file) => file.hash === fileHash)))
-}
-
-function dropFromIndex(hash: string): void {
+function dropFrom(key: string, hash: string): void {
+  const entries = readEntries(key)
+  if (!entries.some((e) => e.hash === hash)) return
   try {
-    localStorage.setItem(INDEX, JSON.stringify(readIndex().filter((e) => e.hash !== hash)))
+    localStorage.setItem(key, JSON.stringify(entries.filter((e) => e.hash !== hash)))
   } catch {
     /* storage unavailable */
   }
 }
 
 /**
- * Forget a file, or a review of several files (by the hash of the set): the review, its place in the list and, for a file, its text. The text of
- * a file stays while another review that is kept has the same file, which is how a file can be in a set and be reviewed on its own.
+ * Forget a review of a file, or of several files (by the hash of the set): the review, its viewed marks, its place in both lists and the texts that an
+ * earlier version kept for it, unless an entry of that version's list still needs them.
  */
 export function forget(hash: string): void {
   const files = readSet(hash)?.files ?? [{ id: 'f1', name: '', hash }]
   remove(setKey(hash))
   remove(reviewKey(hash))
   remove(viewedKey(hash))
-  dropFromIndex(hash)
-  for (const file of files) if (!referenced(file.hash)) remove(srcKey(file.hash))
+  dropFrom(LIST, hash)
+  dropFrom(INDEX, hash)
+  const needed = textsOfIndex()
+  for (const file of files) if (!needed.has(file.hash)) remove(srcKey(file.hash))
+}
+
+/** How long the sweep leaves a review that no list names: a week, time for a tab that has it open to list it again, or for its files to be opened again, which lists it too. */
+export const ORPHAN_GRACE_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * Remove what no list names, at a load: a review that is in neither this version's list nor an earlier one's, with the record of its set and its viewed marks,
+ * once it has not changed for a week (`ORPHAN_GRACE_MS`), so that a review that a tab has written and not yet listed, or that another tab's list left out,
+ * stays; and a record or marks with no review. A review whose time cannot be read stays. `now` is the time of the load, in milliseconds. Says whether anything
+ * was removed.
+ */
+export function sweepOrphans(now: number): boolean {
+  const listed = new Set([...readEntries(LIST), ...readEntries(INDEX)].map((entry) => entry.hash))
+  const hashes = new Set<string>()
+  for (const prefix of ['jared:review:', 'jared:set:', 'jared:viewed:']) for (const key of keysOf(prefix)) hashes.add(key.slice(prefix.length))
+  let removed = false
+  for (const hash of hashes) {
+    if (listed.has(hash)) continue
+    const review = read<{ updatedAt?: unknown }>(reviewKey(hash))
+    if (review && !(now - Date.parse(String(review.updatedAt)) >= ORPHAN_GRACE_MS)) continue
+    remove(setKey(hash))
+    remove(reviewKey(hash))
+    remove(viewedKey(hash))
+    removed = true
+  }
+  return removed
 }
